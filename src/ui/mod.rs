@@ -466,7 +466,11 @@ pub fn run(start: Option<String>) {
             ..Default::default()
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.open_window(options, |window, cx| cx.new(|cx| Mftree::new(start, window, cx))).detach_and_log_err(cx);
-        cx.activate(true);
+        cx.open_window(options, |window, cx| {
+            // After a UAC prompt, Windows would leave the window behind others.
+            window.activate_window();
+            cx.new(|cx| Mftree::new(start, window, cx))
+        })
+        .detach_and_log_err(cx);
     });
 }
