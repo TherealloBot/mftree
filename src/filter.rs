@@ -14,8 +14,7 @@
 //! | `=folder` `=file` | only folders or only files |
 use crate::{
     fmt,
-    tree::{Node, Tree},
-    win,
+    tree::{Node, ROOT, Tree},
 };
 use regex::{Regex, RegexBuilder};
 
@@ -23,7 +22,10 @@ use regex::{Regex, RegexBuilder};
 #[derive(Default)]
 pub struct Filter {
     groups: Vec<Vec<Term>>,
+    /// Compare full paths instead of names.
     paths: bool,
+    /// Folders can match. Sizes and dates alone mean files; otherwise `>1g` would list `C:\`.
+    folders: bool,
 }
 
 struct Term {
@@ -63,8 +65,7 @@ enum Op {
     Le,
 }
 
-const SECOND: u64 = 10_000_000;
-const DAY: u64 = 86_400 * SECOND;
+const DAY: u64 = 86_400 * fmt::TICKS;
 
 impl Filter {
     pub fn new(text: &str) -> Result<Self, String> {
@@ -80,6 +81,7 @@ impl Filter {
             _ => false,
         };
         f.paths = f.groups.iter().flatten().any(text_term);
+        f.folders = f.groups.iter().flatten().any(|t| !matches!(t.test, Test::Number(..) | Test::Folder(false)));
         if f.paths {
             // Patterns match anywhere in a path.
             for t in f.groups.iter_mut().flatten() {
@@ -96,14 +98,12 @@ impl Filter {
         self.groups.is_empty()
     }
 
-    /// Whether folders can match. Sizes and dates alone mean files; otherwise `>1g` would list `C:\`.
-    pub fn wants_folders(&self) -> bool {
-        self.groups.iter().flatten().any(|t| !matches!(t.test, Test::Number(..) | Test::Folder(false)))
-    }
-
     pub fn matches(&self, tree: &Tree, n: Node) -> bool {
         if self.is_empty() {
             return true;
+        }
+        if tree.is_dir(n) && !self.folders {
+            return false;
         }
         let path;
         let text = if self.paths {
@@ -134,7 +134,7 @@ impl Test {
                     Field::Alloc => tree.alloc(n),
                     Field::NameLen => tree.name(n).chars().count() as u64,
                     Field::PathLen => tree.path(n).chars().count() as u64,
-                    Field::Day => win::local_time(tree.mtime(n)) / DAY,
+                    Field::Day => fmt::local(tree.mtime(n)) / DAY,
                     Field::Time => tree.mtime(n),
                 };
                 match op {
@@ -241,7 +241,7 @@ pub fn size(text: &str) -> Option<u64> {
 
 /// `2026/01/31`, `today`, `today-7`, `now-90m`, `today-12h`.
 fn moment(text: &str) -> Option<(Field, u64)> {
-    let now = win::now();
+    let now = fmt::now();
     if let Some(offset) = text.strip_prefix("now") {
         return Some((Field::Time, shift(now, offset, 'd')?));
     }
@@ -249,7 +249,7 @@ fn moment(text: &str) -> Option<(Field, u64)> {
         if offset.ends_with(['h', 'm']) {
             return Some((Field::Time, shift(now, offset, 'd')?));
         }
-        return Some((Field::Day, shift(win::local_time(now), offset, 'd')? / DAY));
+        return Some((Field::Day, shift(fmt::local(now), offset, 'd')? / DAY));
     }
     let mut parts = text.split(['/', '-']).map(|p| p.parse::<i64>().ok());
     let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
@@ -275,8 +275,8 @@ fn shift(from: u64, offset: &str, default_unit: char) -> Option<u64> {
     };
     let unit = match unit {
         'd' => DAY,
-        'h' => 3600 * SECOND,
-        _ => 60 * SECOND,
+        'h' => 3600 * fmt::TICKS,
+        _ => 60 * fmt::TICKS,
     };
     let by = digits.parse::<u64>().ok()?.checked_mul(unit)?;
     if back { Some(from.saturating_sub(by)) } else { from.checked_add(by) }
@@ -309,25 +309,23 @@ fn glob(pattern: &[char], text: &[char]) -> bool {
 }
 
 impl Tree {
-    /// With no filter, the `max` largest files. Otherwise the largest files, and folders if it is about names.
+    /// The `max` largest matches. With no filter, only files.
     pub fn search(&self, filter: &Filter, max: usize) -> Vec<Node> {
-        let folders = filter.wants_folders();
-        self.largest(max, |n| self.size(n), |n| n != 0 && (folders || !self.is_dir(n)) && filter.matches(self, n))
+        let wanted = |n| if filter.is_empty() { !self.is_dir(n) } else { n != ROOT && filter.matches(self, n) };
+        self.largest(max, |n| self.size(n), wanted)
     }
 
     /// A copy with only what `include` matches and `exclude` does not. A matching folder counts with
     /// everything in it.
     pub fn filtered(&self, include: &Filter, exclude: &Filter) -> Tree {
-        let (in_folders, out_folders) = (include.wants_folders(), exclude.wants_folders());
         let mut keep = vec![false; self.len()];
-        let mut todo = vec![(self.root(), include.is_empty())];
+        let mut todo = vec![(ROOT, include.is_empty())];
         while let Some((folder, all)) = todo.pop() {
             for n in self.children(folder).iter().copied() {
-                let dir = self.is_dir(n);
-                if !exclude.is_empty() && (!dir || out_folders) && exclude.matches(self, n) {
+                if !exclude.is_empty() && exclude.matches(self, n) {
                     continue;
                 }
-                let hit = all || ((!dir || in_folders) && include.matches(self, n));
+                let hit = all || include.matches(self, n);
                 if hit {
                     // Its folders come along, up to the first one already kept.
                     let mut up = Some(n);
@@ -335,7 +333,7 @@ impl Tree {
                         up = self.parent(k);
                     }
                 }
-                if dir {
+                if self.is_dir(n) {
                     todo.push((n, hit));
                 }
             }
@@ -366,11 +364,10 @@ mod tests {
             parts: vec![(links, names)],
             alloc: sizes.iter().map(|s| s * 2).collect(),
             size: sizes,
-            mtime: [0].into_iter().chain(items.iter().map(|i| win::now() - i.2 * DAY)).collect(),
+            mtime: [0].into_iter().chain(items.iter().map(|i| fmt::now() - i.2 * DAY)).collect(),
             flags: [3].into_iter().chain(items.iter().map(|i| if i.0.ends_with('\\') { 3 } else { 1 })).collect(),
             root_id: 0,
             root_name: "C:".into(),
-            skipped: 0,
         })
     }
 

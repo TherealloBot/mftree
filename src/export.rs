@@ -2,27 +2,20 @@
 use crate::{
     fmt,
     tree::{Node, Tree},
-    win,
 };
 use std::io::{self, Write};
 
 pub const HEADER: &str = "Path,Type,Size,Allocated,Modified,Files,Folders";
 
 /// Writes `root` and everything below it that `keep` accepts, largest first within each folder.
-/// `keep` gets the depth below `root`; folders it rejects are still searched, down to `max_depth`.
+/// Folders it rejects are still searched, down to `max_depth` levels.
 /// Returns the number of rows.
-pub fn write_csv(
-    tree: &Tree,
-    root: Node,
-    max_depth: u32,
-    keep: impl Fn(Node, u32) -> bool,
-    out: &mut dyn Write,
-) -> io::Result<u64> {
+pub fn write_csv(tree: &Tree, root: Node, max_depth: u32, keep: impl Fn(Node) -> bool, out: &mut dyn Write) -> io::Result<u64> {
     let mut out = io::BufWriter::with_capacity(1 << 20, out);
     write!(out, "{HEADER}\r\n")?;
     let mut path = tree.path(root);
     let mut todo: Vec<(Node, usize, u32)> = vec![(root, path.len(), 0)];
-    let (mut rows, mut kids) = (0, vec![]);
+    let mut rows = 0;
     while let Some((node, base, depth)) = todo.pop() {
         path.truncate(base);
         if node != root {
@@ -31,7 +24,7 @@ pub fn write_csv(
             }
             path.push_str(tree.name(node));
         }
-        if keep(node, depth) {
+        if keep(node) {
             let dir = tree.is_dir(node);
             write!(
                 out,
@@ -40,17 +33,15 @@ pub fn write_csv(
                 if dir { "folder" } else { "file" },
                 tree.size(node),
                 tree.alloc(node),
-                fmt::date(win::local_time(tree.mtime(node))),
+                fmt::date(tree.mtime(node)),
                 if dir { tree.files(node) } else { 0 },
                 if dir { tree.folders(node) } else { 0 },
             )?;
             rows += 1;
         }
         if depth < max_depth {
-            kids.clear();
-            kids.extend_from_slice(tree.children(node));
-            kids.sort_unstable_by_key(|n| tree.alloc(*n)); // popped from the end, so largest first
-            todo.extend(kids.iter().map(|n| (*n, path.len(), depth + 1)));
+            // Taken from the end, so the largest goes in last.
+            todo.extend(tree.children_by_space(node).iter().rev().map(|n| (*n, path.len(), depth + 1)));
         }
     }
     out.flush()?;
@@ -75,11 +66,10 @@ mod tests {
             flags: vec![3, 3, 1, 1],
             root_id: 0,
             root_name: "C:".into(),
-            skipped: 0,
         });
         let csv = |depth, files_only: bool| {
             let mut v = vec![];
-            let n = write_csv(&t, 0, depth, |n, _| !(files_only && t.is_dir(n)), &mut v).unwrap();
+            let n = write_csv(&t, 0, depth, |n| !(files_only && t.is_dir(n)), &mut v).unwrap();
             let s = String::from_utf8(v).unwrap();
             assert_eq!(s.lines().count() as u64, n + 1);
             s

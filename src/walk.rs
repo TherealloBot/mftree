@@ -1,8 +1,9 @@
 //! Folder-by-folder scan, for when the MFT is out of reach: no admin rights, a non-NTFS drive or a single folder.
 use crate::{
     Progress,
-    tree::{Link, Raw, Tree},
-    win::Handle,
+    bytes::{push_utf16, u32_at, u64_at, utf16},
+    tree::{EXISTS, FOLDER, Link, Raw},
+    win::Folder,
 };
 use std::{
     io,
@@ -13,7 +14,7 @@ use std::{
 };
 
 struct Job {
-    parent: Option<Arc<Handle>>,
+    parent: Option<Arc<Folder>>,
     name: Vec<u16>,
     id: u32,
 }
@@ -39,8 +40,8 @@ struct Local {
     failed: u32,
 }
 
-pub fn scan(path: &str, progress: &Progress) -> io::Result<Tree> {
-    let path = path.trim_end_matches('\\');
+/// Also returns how many folders could not be opened.
+pub fn scan(path: &str, progress: &Progress) -> io::Result<(Raw, u32)> {
     let native: Vec<u16> = match path.strip_prefix(r"\\") {
         Some(unc) => format!(r"\??\UNC\{unc}"),
         None if path.ends_with(':') => format!(r"\??\{path}\"),
@@ -48,7 +49,7 @@ pub fn scan(path: &str, progress: &Progress) -> io::Result<Tree> {
     }
     .encode_utf16()
     .collect();
-    if Handle::dir(None, &native).is_none() {
+    if Folder::open(None, &native).is_none() {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("Could not open {path}")));
     }
     let queue = Mutex::new(Queue { jobs: vec![Job { parent: None, name: native, id: 0 }], busy: 0 });
@@ -64,20 +65,20 @@ pub fn scan(path: &str, progress: &Progress) -> io::Result<Tree> {
 
     let n = ids.into_inner() as usize;
     let (mut size, mut alloc, mut mtime, mut flags) = (vec![0; n], vec![0; n], vec![0; n], vec![0; n]);
-    flags[0] = 3;
+    flags[0] = EXISTS | FOLDER;
     let mut skipped = 0;
     let parts = parts
         .into_iter()
         .map(|p| {
             for (l, e) in p.links.iter().zip(&p.entries) {
                 let i = l.id as usize;
-                (size[i], alloc[i], mtime[i], flags[i]) = (e.size, e.alloc, e.mtime, 1 | (e.dir as u32) << 1);
+                (size[i], alloc[i], mtime[i], flags[i]) = (e.size, e.alloc, e.mtime, EXISTS | if e.dir { FOLDER } else { 0 });
             }
             skipped += p.failed;
             (p.links, p.names)
         })
         .collect();
-    Ok(Tree::build(Raw { parts, size, alloc, mtime, flags, root_id: 0, root_name: path.into(), skipped }))
+    Ok((Raw { parts, size, alloc, mtime, flags, root_id: 0, root_name: path.into() }, skipped))
 }
 
 fn work(queue: &Mutex<Queue>, wake: &Condvar, ids: &AtomicU32, progress: &Progress) -> Local {
@@ -102,7 +103,7 @@ fn work(queue: &Mutex<Queue>, wake: &Condvar, ids: &AtomicU32, progress: &Progre
             }
         };
         let before = out.links.len();
-        match Handle::dir(job.parent.as_deref(), &job.name) {
+        match Folder::open(job.parent.as_deref(), &job.name) {
             Some(h) => {
                 let h = Arc::new(h);
                 while h.list(&mut buf) {
@@ -120,27 +121,25 @@ fn work(queue: &Mutex<Queue>, wake: &Condvar, ids: &AtomicU32, progress: &Progre
     }
 }
 
-fn entries(buf: &[u8], dir: &Arc<Handle>, parent: u32, ids: &AtomicU32, out: &mut Local, found: &mut Vec<Job>) {
-    let u32a = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
-    let u64a = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+fn entries(buf: &[u8], dir: &Arc<Folder>, parent: u32, ids: &AtomicU32, out: &mut Local, found: &mut Vec<Job>) {
     let mut p = 0;
     loop {
         let e = &buf[p..];
-        let attrs = u32a(e, 56);
-        let name = e[68..68 + u32a(e, 60) as usize].as_chunks().0.iter().map(|u| u16::from_le_bytes(*u));
+        let attrs = u32_at(e, 56);
+        let name = utf16(&e[68..68 + u32_at(e, 60)]);
         let is_dots = matches!(name.len(), 1 | 2) && name.clone().all(|c| c == b'.' as u16);
         if !is_dots {
-            let (id, at) = (ids.fetch_add(1, Relaxed), out.names.len());
-            out.names.extend(char::decode_utf16(name.clone()).map(|c| c.unwrap_or('\u{FFFD}')));
-            out.links.push(Link { id, parent, name: at as u32, len: (out.names.len() - at) as u16 });
+            let id = ids.fetch_add(1, Relaxed);
+            let link = Link { id, parent, name: out.names.len() as u32, len: push_utf16(&mut out.names, name.clone()) };
+            out.links.push(link);
             let is_dir = attrs & 0x10 != 0;
-            out.entries.push(Entry { size: u64a(e, 40), alloc: u64a(e, 48), mtime: u64a(e, 24), dir: is_dir });
+            out.entries.push(Entry { size: u64_at(e, 40), alloc: u64_at(e, 48), mtime: u64_at(e, 24), dir: is_dir });
             // Junctions and symlinks point elsewhere; following them would count things twice.
             if is_dir && attrs & 0x400 == 0 {
                 found.push(Job { parent: Some(dir.clone()), name: name.collect(), id })
             }
         }
-        match u32a(e, 0) as usize {
+        match u32_at(e, 0) {
             0 => break,
             next => p += next,
         }
@@ -160,7 +159,7 @@ mod tests {
         std::fs::write(dir.join("ünï.txt"), "hi").unwrap();
         let t = scan(dir.to_str().unwrap(), &Progress::default());
         std::fs::remove_dir_all(&dir).unwrap();
-        let t = t.unwrap();
+        let t = crate::tree::Tree::build(t.unwrap().0);
         assert_eq!((t.size(0), t.files(0), t.folders(0)), (5002, 2, 2));
         let x = t.search(&Filter::new("X.B").unwrap(), 10);
         assert_eq!(x.len(), 1);

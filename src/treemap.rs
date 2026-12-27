@@ -75,6 +75,12 @@ pub struct Map {
 }
 
 impl Map {
+    /// Where an item is drawn, if it is big enough to have its own block or box.
+    pub fn find(&self, node: Node) -> Option<Rect> {
+        let cell = self.cells.iter().find(|c| c.node == node).map(|c| c.rect);
+        cell.or_else(|| self.boxes.iter().find(|b| b.1 == node).map(|b| b.0))
+    }
+
     /// The block at a pixel, or else the innermost folder whose label or frame is there.
     pub fn at(&self, x: f32, y: f32) -> Option<Node> {
         let cell = self.cells.iter().find(|c| c.rect.contains(x, y)).map(|c| c.node);
@@ -87,14 +93,13 @@ pub fn layout(tree: &Tree, root: Node, w: f32, h: f32, scale: f32) -> Map {
     let mut map = Map::default();
     let (label_w, label_h) = ((LABEL_W * scale).round(), (LABEL_H * scale).round());
     let mut todo = vec![(root, Rect { x: 0.0, y: 0.0, w, h }, RIDGE, Surface::default())];
-    let mut kids: Vec<Node> = vec![];
     while let Some((node, rect, height, surface)) = todo.pop() {
         if rect.w < 1.0 || rect.h < 1.0 {
             continue;
         }
         let surface = if node == root { surface } else { surface.with_ridge(rect, height) };
-        kids.clear();
-        kids.extend(tree.children(node).iter().filter(|n| tree.alloc(**n) > 0));
+        let mut kids = tree.children_by_space(node);
+        kids.truncate(kids.partition_point(|n| tree.alloc(*n) > 0));
         if kids.is_empty() {
             map.cells.push(Cell { rect, node, surface });
             continue;
@@ -104,7 +109,6 @@ pub fn layout(tree: &Tree, root: Node, w: f32, h: f32, scale: f32) -> Map {
             map.boxes.push((rect, node));
             inner = Rect { x: rect.x + 2.0, y: rect.y + label_h + 1.0, w: rect.w - 4.0, h: rect.h - label_h - 2.0 };
         }
-        kids.sort_unstable_by_key(|n| std::cmp::Reverse(tree.alloc(*n)));
         squarify(tree, &kids, inner, &mut |n, r| todo.push((n, r.snapped(), height * RIDGE_FALLOFF, surface)));
     }
     map
@@ -225,7 +229,6 @@ mod tests {
             flags: (0..n).map(|i| if i == 0 { 3 } else { 1 }).collect(),
             root_id: 0,
             root_name: "r".into(),
-            skipped: 0,
         })
     }
 

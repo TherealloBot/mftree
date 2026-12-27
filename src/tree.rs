@@ -2,33 +2,37 @@
 use std::collections::HashMap;
 
 pub type Node = u32;
+pub const ROOT: Node = 0;
 const NONE: u32 = u32::MAX;
 
+/// Bits of `Raw::flags`.
+pub(crate) const EXISTS: u32 = 1;
+pub(crate) const FOLDER: u32 = 2;
+
 /// One name of a file or folder. Hard links give a file several.
-pub struct Link {
+pub(crate) struct Link {
     pub id: u32,
     pub parent: u32,
+    /// Where the name starts, and its length in bytes.
     pub name: u32,
     pub len: u16,
 }
 
 /// Scanner output: links per thread, plus facts indexed by file id.
-pub struct Raw {
+pub(crate) struct Raw {
     pub parts: Vec<(Vec<Link>, String)>,
     pub size: Vec<u64>,
     pub alloc: Vec<u64>,
     /// Windows FILETIME
     pub mtime: Vec<u64>,
-    /// bit 0: exists, bit 1: folder
     pub flags: Vec<u32>,
     pub root_id: u32,
     pub root_name: String,
-    pub skipped: u32,
 }
 
 pub struct ExtStat {
+    /// Lower case, empty for none.
     pub name: String,
-    pub size: u64,
     pub alloc: u64,
     pub files: u32,
 }
@@ -48,32 +52,31 @@ pub struct Tree {
     child: Vec<Node>,
     names: String,
     exts: Vec<ExtStat>,
-    /// Torn records or folders that could not be opened.
-    pub skipped: u32,
 }
 
 impl Tree {
-    pub fn build(raw: Raw) -> Self {
+    pub(crate) fn build(raw: Raw) -> Self {
         let n = 1 + raw.parts.iter().map(|p| p.0.len()).sum::<usize>();
-        let mut t = Tree { skipped: raw.skipped, ..Default::default() };
-        t.names = String::with_capacity(raw.root_name.len() + raw.parts.iter().map(|p| p.1.len()).sum::<usize>());
-        t.names.push_str(&raw.root_name);
-        for v in [&mut t.size, &mut t.alloc, &mut t.mtime] {
-            v.reserve(n)
-        }
-        t.name.reserve(n);
-        t.dir.reserve(n);
+        let mut names = String::with_capacity(raw.root_name.len() + raw.parts.iter().map(|p| p.1.len()).sum::<usize>());
+        names.push_str(&raw.root_name);
+        let mut t = Tree {
+            names,
+            name: Vec::with_capacity(n),
+            size: Vec::with_capacity(n),
+            alloc: Vec::with_capacity(n),
+            mtime: Vec::with_capacity(n),
+            dir: Vec::with_capacity(n),
+            ..Default::default()
+        };
         t.name.push((0, raw.root_name.len() as u16));
         t.size.push(0);
         t.alloc.push(0);
-        t.mtime.push(raw.mtime.get(raw.root_id as usize).copied().unwrap_or(0));
+        t.mtime.push(raw.mtime[raw.root_id as usize]);
         t.dir.push(true);
 
         // Folder id -> node, and which files already had their clusters counted.
         let mut node_of = vec![NONE; raw.flags.len()];
-        if let Some(r) = node_of.get_mut(raw.root_id as usize) {
-            *r = 0
-        }
+        node_of[raw.root_id as usize] = ROOT;
         let mut parent_id = Vec::with_capacity(n);
         parent_id.push(raw.root_id);
         for (links, names) in &raw.parts {
@@ -82,10 +85,10 @@ impl Tree {
             for l in links {
                 let id = l.id as usize;
                 let flags = raw.flags[id];
-                if flags & 1 == 0 || l.id == raw.root_id {
+                if flags & EXISTS == 0 || l.id == raw.root_id {
                     continue;
                 }
-                let dir = flags & 2 != 0;
+                let dir = flags & FOLDER != 0;
                 let seen = node_of[id] != NONE;
                 if dir && seen {
                     continue;
@@ -106,10 +109,7 @@ impl Tree {
             .iter()
             .map(|p| node_of.get(*p as usize).copied().filter(|p| *p != NONE && t.dir[*p as usize]).unwrap_or(0))
             .collect();
-        t.sum_up();
-        t.link_children();
-        t.classify();
-        t
+        t.finish()
     }
 
     /// A copy of just the marked nodes. The parent of every marked node must be marked too.
@@ -127,7 +127,6 @@ impl Tree {
             alloc: own(&self.alloc),
             mtime: kept.iter().map(|i| self.mtime[*i]).collect(),
             dir: kept.iter().map(|i| self.dir[*i]).collect(),
-            skipped: self.skipped,
             ..Default::default()
         };
         for i in kept {
@@ -135,10 +134,15 @@ impl Tree {
             t.name.push((t.names.len() as u32, name.len() as u16));
             t.names.push_str(name);
         }
-        t.sum_up();
-        t.link_children();
-        t.classify();
-        t
+        t.finish()
+    }
+
+    /// Derives everything else from each node's parent, name and own size.
+    fn finish(mut self) -> Self {
+        self.sum_up();
+        self.link_children();
+        self.classify();
+        self
     }
 
     /// Adds sizes and counts into parents, leaves first.
@@ -212,13 +216,12 @@ impl Tree {
                 Some(id) => *id,
                 None => {
                     ids.insert(key.into(), self.exts.len() as u32);
-                    self.exts.push(ExtStat { name: key.into(), size: 0, alloc: 0, files: 0 });
+                    self.exts.push(ExtStat { name: key.into(), alloc: 0, files: 0 });
                     self.exts.len() as u32 - 1
                 }
             };
             self.ext[i] = id;
             let e = &mut self.exts[id as usize];
-            e.size += self.size[i];
             e.alloc += self.alloc[i];
             e.files += 1;
         }
@@ -236,17 +239,11 @@ impl Tree {
         self.exts = order.iter().map(|i| old[*i as usize].take().unwrap()).collect();
     }
 
-    pub fn root(&self) -> Node {
-        0
-    }
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.parent.len()
     }
-    pub fn is_empty(&self) -> bool {
-        self.len() <= 1
-    }
     pub fn parent(&self, n: Node) -> Option<Node> {
-        (n != 0).then(|| self.parent[n as usize])
+        (n != ROOT).then(|| self.parent[n as usize])
     }
     pub fn size(&self, n: Node) -> u64 {
         self.size[n as usize]
@@ -282,6 +279,13 @@ impl Tree {
     pub fn children(&self, n: Node) -> &[Node] {
         let n = n as usize;
         &self.child[self.first_child[n] as usize..self.first_child[n + 1] as usize]
+    }
+
+    /// Largest first.
+    pub fn children_by_space(&self, n: Node) -> Vec<Node> {
+        let mut kids = self.children(n).to_vec();
+        kids.sort_unstable_by_key(|c| std::cmp::Reverse(self.alloc(*c)));
+        kids
     }
 
     /// Root first, `n` last.

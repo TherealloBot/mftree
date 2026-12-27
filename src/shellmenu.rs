@@ -1,5 +1,4 @@
 //! Explorer's own right-click menu, on its own thread because shell extensions can be slow.
-use crate::win::wide;
 use std::cell::RefCell;
 use windows::{
     Win32::{
@@ -15,14 +14,13 @@ use windows::{
                 SHParseDisplayName,
             },
             WindowsAndMessaging::{
-                CREATESTRUCTW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetCursorPos,
-                PostMessageW, RegisterClassW, SW_SHOWNORMAL, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-                TrackPopupMenuEx, WINDOW_EX_STYLE, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL,
-                WNDCLASSW, WS_POPUP,
+                CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetCursorPos, PostMessageW,
+                RegisterClassW, SW_SHOWNORMAL, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
+                WINDOW_EX_STYLE, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL, WNDCLASSW, WS_POPUP,
             },
         },
     },
-    core::{Interface, PCSTR, PCWSTR, Result, w},
+    core::{HSTRING, Interface, PCSTR, PCWSTR, Result, w},
 };
 
 const FIRST: u32 = 1;
@@ -65,7 +63,7 @@ unsafe fn run(path: &str) -> Result<()> {
     unsafe {
         let owner = owner_window()?;
         let mut pidl = Pidl(std::ptr::null_mut());
-        SHParseDisplayName(PCWSTR(wide(path).as_ptr()), None, &mut pidl.0, 0, None)?;
+        SHParseDisplayName(&HSTRING::from(path), None, &mut pidl.0, 0, None)?;
         let mut child = std::ptr::null_mut();
         let folder: IShellFolder = SHBindToParent(pidl.0, Some(&mut child))?;
         let items: IContextMenu = folder.GetUIObjectOf(owner.0, &[child as *const ITEMIDLIST], None)?;
@@ -119,7 +117,6 @@ unsafe fn owner_window() -> Result<Owner> {
             ..Default::default()
         };
         RegisterClassW(&class); // fails harmlessly after the first time
-        let none: Option<*const CREATESTRUCTW> = None;
         let h = CreateWindowExW(
             WINDOW_EX_STYLE(0x80), // tool window: no taskbar button
             w!("mftree-menu"),
@@ -132,7 +129,7 @@ unsafe fn owner_window() -> Result<Owner> {
             None,
             None,
             Some(instance),
-            none.map(|p| p.cast()),
+            None,
         )?;
         Ok(Owner(h))
     }

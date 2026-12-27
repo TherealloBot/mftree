@@ -1,6 +1,16 @@
-//! Zed's One Dark colours.
+//! Zed's One Dark colours, and the icons we use.
 use gpui::{Rgba, rgb};
-pub use mftree::fmt::*;
+
+pub const FONT: &str = "Segoe UI";
+pub const ICONS: &str = "Segoe Fluent Icons";
+pub const DRIVE: &str = "\u{eda2}";
+pub const FOLDER: &str = "\u{e8b7}";
+pub const SEARCH: &str = "\u{e721}";
+pub const CLEAR: &str = "\u{e711}";
+pub const SHIELD: &str = "\u{ea18}";
+pub const ARROW_DOWN: &str = "\u{e70d}";
+pub const ARROW_UP: &str = "\u{e70e}";
+pub const ARROW_RIGHT: &str = "\u{e76c}";
 
 pub const TITLE_BAR: u32 = 0x3b414d;
 pub const PANEL: u32 = 0x2f343e;
@@ -14,6 +24,8 @@ pub const MUTED: u32 = 0xa9afbc;
 pub const FAINT: u32 = 0x878a98;
 pub const ACCENT: u32 = 0x74ade8;
 pub const YELLOW: u32 = 0xdec184;
+pub const WHITE: u32 = 0xffffff;
+pub const BLACK: u32 = 0x000000;
 pub const GREEN: u32 = 0xa1c181;
 pub const RED: u32 = 0xd07277;
 

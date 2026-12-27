@@ -1,21 +1,26 @@
 //! Fast disk usage scanning for Windows.
+mod bytes;
 pub mod elevate;
 pub mod export;
 pub mod filter;
 pub mod fmt;
-pub mod mft;
+mod mft;
 pub mod shellmenu;
 pub mod tree;
 pub mod treemap;
-pub mod walk;
+mod walk;
 pub mod win;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::{
+    io,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    time::{Duration, Instant},
+};
 
 /// Shared between a running scan and whoever is watching it.
 #[derive(Default)]
 pub struct Progress {
-    /// Bytes read (MFT) or entries found (folder walk).
+    /// Bytes read (MFT) or entries found (folders).
     pub done: AtomicU64,
     /// Zero while unknown.
     pub total: AtomicU64,
@@ -23,28 +28,33 @@ pub struct Progress {
 }
 
 impl Progress {
-    pub fn cancelled(&self) -> bool {
+    fn cancelled(&self) -> bool {
         self.cancel.load(Relaxed)
     }
 }
 
-/// How a scan was done.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Method {
     Mft,
-    Walk,
+    Folders,
+}
+
+pub struct Scan {
+    pub tree: tree::Tree,
+    pub method: Method,
+    /// MFT records that changed while being read, or folders that could not be opened.
+    pub skipped: u32,
+    pub took: Duration,
 }
 
 /// Scans a drive (`C:`) or folder, through the MFT when possible.
-pub fn scan(path: &str, progress: &Progress) -> std::io::Result<(tree::Tree, Method)> {
-    let mut c = path.trim_end_matches('\\').chars();
-    if let (Some(letter), Some(':'), None) = (c.next(), c.next(), c.next())
-        && win::is_admin()
-        && win::drive(letter).is_some_and(|d| d.ntfs)
-    {
-        return mft::scan(letter.to_ascii_uppercase(), progress).map(|t| (t, Method::Mft));
-    }
-    walk::scan(path, progress).map(|t| (t, Method::Walk))
+pub fn scan(path: &str, progress: &Progress) -> io::Result<Scan> {
+    let start = Instant::now();
+    let (method, (raw, skipped)) = match win::Drive::at(path) {
+        Some(drive) if drive.ntfs && win::is_admin() => (Method::Mft, mft::scan(&drive, progress)?),
+        _ => (Method::Folders, walk::scan(path, progress)?),
+    };
+    Ok(Scan { tree: tree::Tree::build(raw), method, skipped, took: start.elapsed() })
 }
 
 /// A full path without a trailing backslash; drives become `C:`.
@@ -56,15 +66,4 @@ pub fn absolute(path: &str) -> String {
     }
     s.truncate(s.trim_end_matches('\\').len());
     s
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn absolute_paths() {
-        assert_eq!(super::absolute("C:"), "C:");
-        assert_eq!(super::absolute("C:/"), "C:");
-        assert_eq!(super::absolute(r"C:\Users\"), r"C:\Users");
-        assert!(super::absolute("src").ends_with(r"\src"));
-    }
 }

@@ -1,221 +1,150 @@
-//! The few Win32 calls we need.
-use std::{ffi::c_void, io, ptr::null_mut};
+//! Drives, raw reads, folder listings and admin rights.
+use std::{
+    fs::{File, OpenOptions},
+    io,
+    os::windows::{
+        fs::{FileExt, OpenOptionsExt},
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    ptr::null_mut,
+};
+use windows::{
+    Wdk::{
+        Foundation::OBJECT_ATTRIBUTES,
+        Storage::FileSystem::{
+            FILE_DIRECTORY_FILE, FILE_OPEN_FOR_BACKUP_INTENT, FILE_SYNCHRONOUS_IO_NONALERT, FileFullDirectoryInformation,
+            NtOpenFile, NtQueryDirectoryFile,
+        },
+    },
+    Win32::{
+        Foundation::{ERROR_CANCELLED, ERROR_MORE_DATA, HANDLE, OBJ_CASE_INSENSITIVE, UNICODE_STRING},
+        Storage::FileSystem::{
+            FILE_FLAG_NO_BUFFERING, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, GetDiskFreeSpaceExW, GetLogicalDrives, GetVolumeInformationW, SYNCHRONIZE,
+        },
+        System::IO::DeviceIoControl,
+        UI::Shell::{
+            IsUserAnAdmin, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+        },
+    },
+    core::{HSTRING, PCWSTR, PWSTR, w},
+};
 
-pub type Raw = *mut c_void;
-
-#[repr(C)]
-#[derive(Default)]
-struct Overlapped {
-    internal: [usize; 2],
-    offset: u32,
-    offset_high: u32,
-    event: usize,
+/// The raw volume, unbuffered: offsets, lengths and buffers must be aligned to its sectors.
+pub fn open_volume(letter: char) -> io::Result<File> {
+    OpenOptions::new().read(true).custom_flags(FILE_FLAG_NO_BUFFERING.0).open(format!(r"\\.\{letter}:"))
 }
 
-#[repr(C)]
-struct UnicodeString {
-    len: u16,
-    max: u16,
-    buf: *const u16,
+/// The MFT as a file. Windows only lets us ask about it, not read it.
+pub fn open_mft(letter: char) -> io::Result<File> {
+    OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES.0).open(format!(r"{letter}:\$MFT"))
 }
 
-#[repr(C)]
-struct ObjectAttributes {
-    len: u32,
-    root: Raw,
-    name: *const UnicodeString,
-    attributes: u32,
-    security: Raw,
-    qos: Raw,
+pub fn read_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+    let got = file.seek_read(buf, offset)?;
+    if got == buf.len() { Ok(()) } else { Err(io::ErrorKind::UnexpectedEof.into()) }
 }
 
-#[repr(C)]
-struct ShellExecuteInfo {
-    size: u32,
-    mask: u32,
-    hwnd: Raw,
-    verb: *const u16,
-    file: *const u16,
-    args: *const u16,
-    dir: *const u16,
-    show: i32,
-    instance: Raw,
-    id_list: Raw,
-    class: *const u16,
-    class_key: Raw,
-    hot_key: u32,
-    icon: Raw,
-    process: Raw,
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: Raw, disp: u32, flags: u32, template: Raw) -> Raw;
-    fn ReadFile(h: Raw, buf: *mut u8, len: u32, read: *mut u32, ov: *mut Overlapped) -> i32;
-    fn DeviceIoControl(h: Raw, code: u32, inp: *const u8, inl: u32, out: *mut u8, outl: u32, ret: *mut u32, ov: Raw) -> i32;
-    fn CloseHandle(h: Raw) -> i32;
-    fn VirtualAlloc(addr: Raw, len: usize, kind: u32, protect: u32) -> *mut u8;
-    fn VirtualFree(addr: *mut u8, len: usize, kind: u32) -> i32;
-    fn FileTimeToLocalFileTime(utc: *const u64, local: *mut u64) -> i32;
-    fn GetLogicalDrives() -> u32;
-    fn GetSystemTimeAsFileTime(out: *mut u64);
-    fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
-    fn GetVolumeInformationW(
-        root: *const u16,
-        name: *mut u16,
-        nl: u32,
-        serial: *mut u32,
-        max: *mut u32,
-        flags: *mut u32,
-        fs: *mut u16,
-        fl: u32,
-    ) -> i32;
-}
-
-#[link(name = "ntdll")]
-unsafe extern "system" {
-    fn NtOpenFile(h: *mut Raw, access: u32, oa: *const ObjectAttributes, io: *mut [usize; 2], share: u32, opts: u32) -> i32;
-    fn NtQueryDirectoryFile(
-        h: Raw,
-        ev: Raw,
-        apc: Raw,
-        ctx: Raw,
-        io: *mut [usize; 2],
-        buf: *mut u8,
-        len: u32,
-        class: u32,
-        single: u8,
-        name: Raw,
-        restart: u8,
-    ) -> i32;
-}
-
-#[link(name = "shell32")]
-unsafe extern "system" {
-    fn IsUserAnAdmin() -> i32;
-    fn ShellExecuteExW(info: *mut ShellExecuteInfo) -> i32;
-}
-
-pub fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
-
-pub struct Handle(usize);
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        unsafe { CloseHandle(self.0 as Raw) };
+/// Returns the bytes written to `out`, which may be only the first part of the answer.
+pub fn ioctl(file: &File, code: u32, input: &[u8], out: &mut [u8]) -> io::Result<usize> {
+    let mut got = 0;
+    let result = unsafe {
+        DeviceIoControl(
+            HANDLE(file.as_raw_handle()),
+            code,
+            Some(input.as_ptr().cast()),
+            input.len() as u32,
+            Some(out.as_mut_ptr().cast()),
+            out.len() as u32,
+            Some(&mut got),
+            None,
+        )
+    };
+    match result {
+        Err(e) if e.code() != ERROR_MORE_DATA.to_hresult() => Err(e.into()),
+        _ => Ok(got as usize),
     }
 }
 
-impl Handle {
-    fn open(path: &str, access: u32, flags: u32) -> io::Result<Self> {
-        let h = unsafe { CreateFileW(wide(path).as_ptr(), access, 7, null_mut(), 3, flags, null_mut()) };
-        if h as isize == -1 { Err(io::Error::last_os_error()) } else { Ok(Self(h as usize)) }
-    }
-
-    /// Raw volume, read-only and unbuffered.
-    pub fn volume(letter: char) -> io::Result<Self> {
-        Self::open(&format!(r"\\.\{letter}:"), 0x8000_0000, 0x2000_0000)
-    }
-
-    /// Metadata-only handle to the MFT itself.
-    pub fn mft(letter: char) -> io::Result<Self> {
-        Self::open(&format!(r"{letter}:\$MFT"), 0x80, 0x80)
-    }
-
-    /// Opens a directory for listing. `parent` makes `name` relative to it.
-    pub fn dir(parent: Option<&Handle>, name: &[u16]) -> Option<Self> {
-        let len = u16::try_from(name.len() * 2).ok()?;
-        let us = UnicodeString { len, max: len, buf: name.as_ptr() };
-        let oa = ObjectAttributes {
-            len: size_of::<ObjectAttributes>() as u32,
-            root: parent.map_or(null_mut(), |p| p.0 as Raw),
-            name: &us,
-            attributes: 0x40,
-            security: null_mut(),
-            qos: null_mut(),
-        };
-        let (mut h, mut io) = (null_mut(), [0; 2]);
-        // LIST_DIRECTORY | SYNCHRONIZE; DIRECTORY_FILE | SYNC_IO | OPEN_FOR_BACKUP
-        let st = unsafe { NtOpenFile(&mut h, 0x10_0001, &oa, &mut io, 7, 0x4021) };
-        (st == 0).then(|| Self(h as usize))
-    }
-
-    /// Fills `buf` with FILE_FULL_DIR_INFORMATION entries; false when done.
-    pub fn list(&self, buf: &mut [u8]) -> bool {
-        let (n, mut io) = (null_mut(), [0; 2]);
-        unsafe { NtQueryDirectoryFile(self.0 as Raw, n, n, n, &mut io, buf.as_mut_ptr(), buf.len() as u32, 2, 0, n, 0) == 0 }
-    }
-
-    pub fn read_at(&self, off: u64, buf: &mut [u8]) -> io::Result<()> {
-        let mut ov = Overlapped { offset: off as u32, offset_high: (off >> 32) as u32, ..Default::default() };
-        let mut got = 0;
-        if unsafe { ReadFile(self.0 as Raw, buf.as_mut_ptr(), buf.len() as u32, &mut got, &mut ov) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if got as usize != buf.len() {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        Ok(())
-    }
-
-    /// Returns the bytes written. ERROR_MORE_DATA counts as success.
-    pub fn ioctl(&self, code: u32, input: &[u8], out: &mut [u8]) -> io::Result<usize> {
-        let mut got = 0;
-        let ok = unsafe {
-            DeviceIoControl(
-                self.0 as Raw,
-                code,
-                input.as_ptr(),
-                input.len() as u32,
-                out.as_mut_ptr(),
-                out.len() as u32,
-                &mut got,
-                null_mut(),
-            )
-        };
-        if ok == 0 {
-            let e = io::Error::last_os_error();
-            if e.raw_os_error() != Some(234) {
-                return Err(e);
-            }
-        }
-        Ok(got as usize)
-    }
+/// Page-aligned memory for unbuffered reads.
+pub struct PageBuf {
+    data: Vec<u8>,
+    start: usize,
+    len: usize,
 }
-
-/// Page-aligned buffer, required for unbuffered reads.
-pub struct PageBuf(*mut u8, usize);
 
 impl PageBuf {
     pub fn new(len: usize) -> Self {
-        let p = unsafe { VirtualAlloc(null_mut(), len, 0x3000, 4) };
-        assert!(!p.is_null(), "out of memory");
-        Self(p, len)
-    }
-}
-
-impl Drop for PageBuf {
-    fn drop(&mut self) {
-        unsafe { VirtualFree(self.0, 0, 0x8000) };
+        const PAGE: usize = 4096;
+        let data = vec![0; len + PAGE];
+        Self { start: data.as_ptr().align_offset(PAGE), data, len }
     }
 }
 
 impl std::ops::Deref for PageBuf {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.0, self.1) }
+        &self.data[self.start..][..self.len]
     }
 }
 
 impl std::ops::DerefMut for PageBuf {
     fn deref_mut(&mut self) -> &mut [u8] {
-        unsafe { std::slice::from_raw_parts_mut(self.0, self.1) }
+        &mut self.data[self.start..][..self.len]
     }
 }
 
-#[derive(Clone, Debug)]
+/// An open folder.
+pub struct Folder(OwnedHandle);
+
+impl Folder {
+    /// `name` is relative to `parent`, or a full NT path such as `\??\C:\` without one.
+    pub fn open(parent: Option<&Folder>, name: &[u16]) -> Option<Self> {
+        let bytes = u16::try_from(name.len() * 2).ok()?;
+        let name = UNICODE_STRING { Length: bytes, MaximumLength: bytes, Buffer: PWSTR(name.as_ptr().cast_mut()) };
+        let what = OBJECT_ATTRIBUTES {
+            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: HANDLE(parent.map_or(null_mut(), |p| p.0.as_raw_handle())),
+            ObjectName: &name,
+            Attributes: OBJ_CASE_INSENSITIVE,
+            ..Default::default()
+        };
+        let mut handle = HANDLE::default();
+        let status = unsafe {
+            NtOpenFile(
+                &mut handle,
+                FILE_LIST_DIRECTORY.0 | SYNCHRONIZE.0,
+                &what,
+                &mut Default::default(),
+                (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0,
+                (FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT).0,
+            )
+        };
+        status.is_ok().then(|| Self(unsafe { OwnedHandle::from_raw_handle(handle.0) }))
+    }
+
+    /// Fills `buf` with the next FILE_FULL_DIR_INFORMATION entries. False when there are no more.
+    pub fn list(&self, buf: &mut [u8]) -> bool {
+        let status = unsafe {
+            NtQueryDirectoryFile(
+                HANDLE(self.0.as_raw_handle()),
+                None,
+                None,
+                None,
+                &mut Default::default(),
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                FileFullDirectoryInformation,
+                false,
+                None,
+                false,
+            )
+        };
+        status.is_ok()
+    }
+}
+
+#[derive(Clone)]
 pub struct Drive {
     pub letter: char,
     pub label: String,
@@ -224,100 +153,100 @@ pub struct Drive {
     pub free: u64,
 }
 
-pub fn drives() -> Vec<Drive> {
-    let mask = unsafe { GetLogicalDrives() };
-    ('A'..='Z').enumerate().filter(|(i, _)| mask >> i & 1 == 1).filter_map(|(_, l)| drive(l)).collect()
-}
-
-pub fn drive(letter: char) -> Option<Drive> {
-    let root = wide(&format!(r"{letter}:\"));
-    let (mut avail, mut total, mut free) = (0, 0, 0);
-    if unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) } == 0 {
-        return None;
+impl Drive {
+    pub fn all() -> Vec<Self> {
+        let mask = unsafe { GetLogicalDrives() };
+        ('A'..='Z').enumerate().filter(|(i, _)| mask >> i & 1 == 1).filter_map(|(_, letter)| Self::get(letter)).collect()
     }
-    let (mut name, mut fs, n) = ([0u16; 261], [0u16; 261], null_mut());
-    unsafe { GetVolumeInformationW(root.as_ptr(), name.as_mut_ptr(), 261, n as _, n as _, n as _, fs.as_mut_ptr(), 261) };
-    let text = |b: &[u16]| String::from_utf16_lossy(b.split(|c| *c == 0).next().unwrap_or_default());
-    Some(Drive { letter, label: text(&name), ntfs: text(&fs) == "NTFS", total, free })
+
+    /// The drive that `path` is the whole of, as in `C:`.
+    pub fn at(path: &str) -> Option<Self> {
+        let mut c = path.chars();
+        match (c.next(), c.next(), c.next()) {
+            (Some(letter), Some(':'), None) => Self::get(letter.to_ascii_uppercase()),
+            _ => None,
+        }
+    }
+
+    fn get(letter: char) -> Option<Self> {
+        let root = HSTRING::from(format!(r"{letter}:\"));
+        let (mut total, mut free, mut label, mut system) = (0, 0, [0u16; 261], [0u16; 261]);
+        unsafe {
+            GetDiskFreeSpaceExW(&root, None, Some(&mut total), Some(&mut free)).ok()?;
+            _ = GetVolumeInformationW(&root, Some(&mut label), None, None, None, Some(&mut system));
+        }
+        let text = |b: &[u16]| String::from_utf16_lossy(b.split(|c| *c == 0).next().unwrap_or_default());
+        Some(Self { letter, label: text(&label), ntfs: text(&system) == "NTFS", total, free })
+    }
+
+    pub fn path(&self) -> String {
+        format!("{}:", self.letter)
+    }
+
+    pub fn used(&self) -> u64 {
+        self.total - self.free
+    }
 }
 
 pub fn is_admin() -> bool {
-    unsafe { IsUserAnAdmin() != 0 }
+    unsafe { IsUserAnAdmin() }.as_bool()
 }
 
-/// Starts this program elevated and returns its process handle. `None` if the prompt was declined.
-pub fn start_as_admin(args: &str, visible: bool) -> io::Result<Option<Raw>> {
-    let exe = wide(&std::env::current_exe()?.to_string_lossy());
-    let (verb, args) = (wide("runas"), wide(args));
-    let mut info = ShellExecuteInfo {
-        size: size_of::<ShellExecuteInfo>() as u32,
-        mask: 0x540, // keep the process handle, finish before returning, no error boxes
-        hwnd: null_mut(),
-        verb: verb.as_ptr(),
-        file: exe.as_ptr(),
-        args: args.as_ptr(),
-        dir: std::ptr::null(),
-        show: visible as i32,
-        instance: null_mut(),
-        id_list: null_mut(),
-        class: std::ptr::null(),
-        class_key: null_mut(),
-        hot_key: 0,
-        icon: null_mut(),
-        process: null_mut(),
+/// Starts this program elevated and returns its process. `None` if the prompt was declined.
+pub fn start_as_admin(args: &[String], visible: bool) -> io::Result<Option<OwnedHandle>> {
+    let exe = HSTRING::from(std::env::current_exe()?.as_os_str());
+    let args = HSTRING::from(args.iter().map(|a| quoted(a)).collect::<Vec<_>>().join(" "));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(exe.as_ptr()),
+        lpParameters: PCWSTR(args.as_ptr()),
+        nShow: visible as i32,
+        ..Default::default()
     };
-    if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        let e = io::Error::last_os_error();
-        return if e.raw_os_error() == Some(1223) { Ok(None) } else { Err(e) };
+    match unsafe { ShellExecuteExW(&mut info) } {
+        Ok(()) => Ok(Some(unsafe { OwnedHandle::from_raw_handle(info.hProcess.0) })),
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(None),
+        Err(e) => Err(e.into()),
     }
-    Ok(Some(info.process))
 }
 
-/// Joins arguments so Windows programs split them back the same way.
-pub fn join_args(args: &[String]) -> String {
-    let mut out = String::new();
-    for a in args {
-        if !out.is_empty() {
-            out.push(' ');
+/// Quotes an argument the way Windows programs split them: backslashes only count before a quote.
+fn quoted(arg: &str) -> String {
+    let mut out = String::from('"');
+    let mut slashes = 0;
+    for c in arg.chars() {
+        if c == '"' {
+            out.extend(std::iter::repeat_n('\\', slashes + 1));
         }
-        out.push('"');
-        let mut slashes = 0;
-        for c in a.chars() {
-            // Backslashes are only special in front of a quote.
-            if c == '"' {
-                out.extend(std::iter::repeat_n('\\', slashes + 1));
-            }
-            slashes = if c == '\\' { slashes + 1 } else { 0 };
-            out.push(c);
-        }
-        out.extend(std::iter::repeat_n('\\', slashes));
-        out.push('"');
+        slashes = if c == '\\' { slashes + 1 } else { 0 };
+        out.push(c);
     }
-    out
-}
-
-/// The current time as a UTC FILETIME.
-pub fn now() -> u64 {
-    let mut t = 0;
-    unsafe { GetSystemTimeAsFileTime(&mut t) };
-    t
-}
-
-/// Converts a UTC FILETIME to local time.
-pub fn local_time(utc: u64) -> u64 {
-    if utc == 0 {
-        return 0;
-    }
-    let mut local = 0;
-    unsafe { FileTimeToLocalFileTime(&utc, &mut local) };
-    local
+    out.extend(std::iter::repeat_n('\\', slashes));
+    out + "\""
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn joined_args_keep_quotes_and_backslashes() {
-        let args = ["a b", r"C:\x\", r#"q"q"#, r#"\"z"#].map(String::from);
-        assert_eq!(super::join_args(&args), r#""a b" "C:\x\\" "q\"q" "\\\"z""#);
+    fn quoting_and_aligned_reads() {
+        assert_eq!(
+            ["a b", r"C:\x\", r#"q"q"#, r#"\"z"#].map(super::quoted),
+            [r#""a b""#, r#""C:\x\\""#, r#""q\"q""#, r#""\\\"z""#]
+        );
+        let path = std::env::temp_dir().join(format!("mftree-read-{}", std::process::id()));
+        let data: Vec<u8> = (0..16384u32).map(|i| (i / 7) as u8).collect();
+        std::fs::write(&path, &data).unwrap();
+        use std::os::windows::fs::OpenOptionsExt;
+        let f = std::fs::OpenOptions::new().read(true).custom_flags(0x2000_0000).open(&path).unwrap();
+        let mut b = super::PageBuf::new(8192);
+        super::read_at(&f, 4096, &mut b).unwrap();
+        assert_eq!(b[..], data[4096..12288]);
+        assert!(super::read_at(&f, 12288, &mut b).is_err());
+        let mut out = [0u8; 4096];
+        assert!(super::ioctl(&f, 0x90073, &0u64.to_le_bytes(), &mut out).unwrap() >= 32);
+        drop(f);
+        std::fs::remove_file(path).unwrap();
     }
 }
