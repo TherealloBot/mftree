@@ -218,10 +218,13 @@ impl Mftree {
             })
             .when(!self.admin && drive.is_some_and(|d| d.ntfs), |d| {
                 d.child(
-                    button("admin", "Restart as administrator for a faster scan")
+                    button("admin", "Restart as administrator")
                         .text_color(rgb(YELLOW))
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.restart_as_admin(cx))),
                 )
+            })
+            .when(self.scan.is_some(), |d| {
+                d.child(button("export", "Export CSV").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.export(0, cx))))
             })
             .child(div().flex_1())
             .children(drive.map(|d| {
@@ -826,6 +829,9 @@ impl Mftree {
             Method::Walk => "folder scan",
         };
         bar.child(div().flex_1().min_w_0().truncate().text_color(rgb(TEXT)).child(left))
+            .children(self.note.as_ref().map(|(text, bad)| {
+                div().min_w_0().truncate().text_color(rgb(if *bad { RED } else { GREEN })).child(text.clone())
+            }))
             .when(s.method == Method::Walk && t.skipped > 0, |d| {
                 d.child(
                     div().flex_none().text_color(rgb(YELLOW)).child(format!("{} folders not readable", count(t.skipped as u64))),
@@ -899,6 +905,7 @@ impl Mftree {
             .w(px(200.0))
             .child(item("explorer", "Show in Explorer", |t, n, _| t.show_in_explorer(n)))
             .child(item("copy", "Copy path", |t, n, cx| t.copy_path(n, cx)))
+            .child(item("csv", "Export to CSV", |t, n, cx| t.export(n, cx)))
             .child(item("zoom", "Focus treemap here", |t, n, _| t.zoom_map(n)))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.menu = None;

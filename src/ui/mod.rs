@@ -7,7 +7,7 @@ use gpui::{
     TaskExt, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use mftree::{
-    Method, Progress,
+    Method, Progress, export,
     tree::{Node, Tree},
     treemap::{self, Cell as Block},
     win::{self, Drive},
@@ -15,6 +15,7 @@ use mftree::{
 use std::{
     cell::Cell,
     collections::HashSet,
+    io::Write,
     rc::Rc,
     sync::{Arc, atomic::Ordering::Relaxed},
     time::{Duration, Instant},
@@ -86,6 +87,8 @@ pub struct Mftree {
     running: Option<Running>,
     scan: Option<Scan>,
     error: Option<String>,
+    /// Export status, and whether it is an error.
+    note: Option<(String, bool)>,
 
     tab: Tab,
     rows: Rc<Vec<Row>>,
@@ -125,6 +128,7 @@ impl Mftree {
             running: None,
             scan: None,
             error: None,
+            note: None,
             tab: Tab::Tree,
             rows: Rc::default(),
             open: HashSet::new(),
@@ -162,6 +166,7 @@ impl Mftree {
     fn start(&mut self, path: String, cx: &mut Context<Self>) {
         self.stop();
         self.error = None;
+        self.note = None;
         let progress = Arc::new(Progress::default());
         let since = Instant::now();
         self.running = Some(Running { progress: progress.clone(), path: path.clone(), since });
@@ -465,11 +470,50 @@ impl Mftree {
     }
 
     fn restart_as_admin(&mut self, cx: &mut Context<Self>) {
-        let arg = self.drives.get(self.drive).map(|d| format!("{}:", d.letter)).unwrap_or_default();
-        if win::relaunch_as_admin(&arg) {
+        let drive = self.drives.get(self.drive).map(|d| format!("{}:", d.letter));
+        if restart_as_admin(drive.as_deref()) {
             cx.quit()
         }
     }
+
+    /// Asks where to save, then writes `node` and everything below it as CSV.
+    fn export(&mut self, node: Node, cx: &mut Context<Self>) {
+        let Some(tree) = self.tree().cloned() else { return };
+        let name = tree.name(node).trim_end_matches(':').rsplit('\\').next().unwrap_or("disk").to_string();
+        let folder = std::env::home_dir().map(|h| h.join("Documents")).filter(|d| d.is_dir()).unwrap_or_default();
+        let choice = cx.prompt_for_new_path(&folder, Some(&format!("mftree-{name}.csv")));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = choice.await else { return };
+            this.update(cx, |this, cx| {
+                this.note = Some(("Exporting…".into(), false));
+                cx.notify();
+            })
+            .ok();
+            let shown = path.display().to_string();
+            let job = cx.background_executor().spawn(async move {
+                let mut file = std::fs::File::create(&path)?;
+                file.write_all("\u{FEFF}".as_bytes())?; // makes Excel read UTF-8
+                export::write_csv(&tree, node, u32::MAX, |_, _| true, &mut file)
+            });
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                this.note = Some(match result {
+                    Ok(rows) => (format!("Exported {} rows to {shown}", theme::count(rows)), false),
+                    Err(e) => (format!("Export failed: {e}"), true),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// True if an elevated copy is taking over.
+pub fn restart_as_admin(path: Option<&str>) -> bool {
+    // --no-uac stops the copy from asking again.
+    let args: Vec<String> = ["--no-uac"].into_iter().chain(path).map(String::from).collect();
+    matches!(win::start_as_admin(&win::join_args(&args), true), Ok(Some(_)))
 }
 
 pub fn run(start: Option<String>) {

@@ -29,6 +29,25 @@ struct ObjectAttributes {
     qos: Raw,
 }
 
+#[repr(C)]
+struct ShellExecuteInfo {
+    size: u32,
+    mask: u32,
+    hwnd: Raw,
+    verb: *const u16,
+    file: *const u16,
+    args: *const u16,
+    dir: *const u16,
+    show: i32,
+    instance: Raw,
+    id_list: Raw,
+    class: *const u16,
+    class_key: Raw,
+    hot_key: u32,
+    icon: Raw,
+    process: Raw,
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn CreateFileW(name: *const u16, access: u32, share: u32, sa: Raw, disp: u32, flags: u32, template: Raw) -> Raw;
@@ -73,7 +92,7 @@ unsafe extern "system" {
 #[link(name = "shell32")]
 unsafe extern "system" {
     fn IsUserAnAdmin() -> i32;
-    fn ShellExecuteW(hwnd: Raw, verb: *const u16, file: *const u16, args: *const u16, dir: *const u16, show: i32) -> isize;
+    fn ShellExecuteExW(info: *mut ShellExecuteInfo) -> i32;
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -225,20 +244,55 @@ pub fn is_admin() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 
-/// Starts this program again through the UAC prompt. False if declined.
-pub fn relaunch_as_admin(args: &str) -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
-    let r = unsafe {
-        ShellExecuteW(
-            null_mut(),
-            wide("runas").as_ptr(),
-            wide(&exe.to_string_lossy()).as_ptr(),
-            wide(args).as_ptr(),
-            null_mut(),
-            1,
-        )
+/// Starts this program elevated and returns its process handle. `None` if the prompt was declined.
+pub fn start_as_admin(args: &str, visible: bool) -> io::Result<Option<Raw>> {
+    let exe = wide(&std::env::current_exe()?.to_string_lossy());
+    let (verb, args) = (wide("runas"), wide(args));
+    let mut info = ShellExecuteInfo {
+        size: size_of::<ShellExecuteInfo>() as u32,
+        mask: 0x540, // keep the process handle, finish before returning, no error boxes
+        hwnd: null_mut(),
+        verb: verb.as_ptr(),
+        file: exe.as_ptr(),
+        args: args.as_ptr(),
+        dir: std::ptr::null(),
+        show: visible as i32,
+        instance: null_mut(),
+        id_list: null_mut(),
+        class: std::ptr::null(),
+        class_key: null_mut(),
+        hot_key: 0,
+        icon: null_mut(),
+        process: null_mut(),
     };
-    r > 32
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        let e = io::Error::last_os_error();
+        return if e.raw_os_error() == Some(1223) { Ok(None) } else { Err(e) };
+    }
+    Ok(Some(info.process))
+}
+
+/// Joins arguments so Windows programs split them back the same way.
+pub fn join_args(args: &[String]) -> String {
+    let mut out = String::new();
+    for a in args {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push('"');
+        let mut slashes = 0;
+        for c in a.chars() {
+            // Backslashes are only special in front of a quote.
+            if c == '"' {
+                out.extend(std::iter::repeat_n('\\', slashes + 1));
+            }
+            slashes = if c == '\\' { slashes + 1 } else { 0 };
+            out.push(c);
+        }
+        out.extend(std::iter::repeat_n('\\', slashes));
+        out.push('"');
+    }
+    out
 }
 
 /// Converts a UTC FILETIME to local time.
@@ -249,4 +303,13 @@ pub fn local_time(utc: u64) -> u64 {
     let mut local = 0;
     unsafe { FileTimeToLocalFileTime(&utc, &mut local) };
     local
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn joined_args_keep_quotes_and_backslashes() {
+        let args = ["a b", r"C:\x\", r#"q"q"#, r#"\"z"#].map(String::from);
+        assert_eq!(super::join_args(&args), r#""a b" "C:\x\\" "q\"q" "\\\"z""#);
+    }
 }

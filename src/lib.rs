@@ -1,4 +1,7 @@
 //! Fast disk usage scanning for Windows.
+pub mod elevate;
+pub mod export;
+pub mod fmt;
 pub mod mft;
 pub mod tree;
 pub mod treemap;
@@ -40,4 +43,26 @@ pub fn scan(path: &str, progress: &Progress) -> std::io::Result<(tree::Tree, Met
         return mft::scan(letter.to_ascii_uppercase(), progress).map(|t| (t, Method::Mft));
     }
     walk::scan(path, progress).map(|t| (t, Method::Walk))
+}
+
+/// A full path without a trailing backslash; drives become `C:`.
+pub fn absolute(path: &str) -> String {
+    let mut s = path.trim().replace('/', "\\");
+    // `C:` alone would mean the current folder on that drive.
+    if s.len() != 2 || !s.ends_with(':') {
+        s = std::path::absolute(&s).map_or(s, |p| p.to_string_lossy().into_owned());
+    }
+    s.truncate(s.trim_end_matches('\\').len());
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn absolute_paths() {
+        assert_eq!(super::absolute("C:"), "C:");
+        assert_eq!(super::absolute("C:/"), "C:");
+        assert_eq!(super::absolute(r"C:\Users\"), r"C:\Users");
+        assert!(super::absolute("src").ends_with(r"\src"));
+    }
 }

@@ -281,8 +281,13 @@ impl Tree {
                 && (filter.is_empty()
                     || self.name(*n).as_bytes().windows(filter.len()).any(|w| w.eq_ignore_ascii_case(filter.as_bytes())))
         };
-        let mut v: Vec<Node> = (0..self.len() as u32).filter(hit).collect();
-        let key = |n: &Node| std::cmp::Reverse(self.size(*n));
+        self.largest(max, |n| self.size(n), |n| hit(&n))
+    }
+
+    /// The `max` nodes accepted by `keep` with the largest `key`, in order.
+    pub fn largest(&self, max: usize, key: impl Fn(Node) -> u64, keep: impl Fn(Node) -> bool) -> Vec<Node> {
+        let mut v: Vec<Node> = (0..self.len() as u32).filter(|n| keep(*n)).collect();
+        let key = |n: &Node| std::cmp::Reverse(key(*n));
         if v.len() > max {
             v.select_nth_unstable_by_key(max, key);
             v.truncate(max);
