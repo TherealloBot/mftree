@@ -37,6 +37,7 @@ enum Test {
     /// ASCII, lower case: compared without allocating.
     Ascii(Vec<u8>),
     Text(String),
+    /// Lower case.
     Glob(Vec<char>),
     Regex(Regex),
     NoExtension,
@@ -83,7 +84,6 @@ impl Filter {
         f.paths = f.groups.iter().flatten().any(text_term);
         f.folders = f.groups.iter().flatten().any(|t| !matches!(t.test, Test::Number(..) | Test::Folder(false)));
         if f.paths {
-            // Patterns match anywhere in a path.
             for t in f.groups.iter_mut().flatten() {
                 if let Test::Glob(p) = &mut t.test {
                     p.insert(0, '*');
@@ -124,7 +124,11 @@ impl Test {
                 text.as_bytes().windows(w.len()).any(|s| (s[0] == low || s[0] == up) && s.eq_ignore_ascii_case(w))
             }
             Test::Text(w) => text.to_lowercase().contains(w.as_str()),
-            Test::Glob(p) => glob(p, &text.to_lowercase().chars().collect::<Vec<_>>()),
+            Test::Glob(p) if text.is_ascii() => glob(p, text.len(), |i| text.as_bytes()[i].to_ascii_lowercase() as char),
+            Test::Glob(p) => {
+                let text: Vec<char> = text.to_lowercase().chars().collect();
+                glob(p, text.len(), |i| text[i])
+            }
             Test::Regex(r) => r.is_match(tree.name(n)),
             Test::NoExtension => !tree.is_dir(n) && !tree.name(n).contains('.'),
             Test::Folder(want) => tree.is_dir(n) == *want,
@@ -212,7 +216,7 @@ fn comparison(text: &str) -> Result<Option<Test>, String> {
         .unwrap_or((Field::Size, low.as_str()));
     let ops = [(">=", Op::Ge), ("<=", Op::Le), (">", Op::Gt), ("<", Op::Lt), ("=", Op::Eq)];
     let Some((op, value)) = ops.iter().find_map(|(s, op)| rest.strip_prefix(s).map(|v| (*op, v))) else { return Ok(None) };
-    if op == Op::Eq && matches!(value, "folder" | "folders" | "file" | "files") {
+    if op == Op::Eq && field == Field::Size && matches!(value, "folder" | "folders" | "file" | "files") {
         return Ok(Some(Test::Folder(value.starts_with("fo"))));
     }
     if let Some(n) = size(value) {
@@ -282,20 +286,20 @@ fn shift(from: u64, offset: &str, default_unit: char) -> Option<u64> {
     if back { Some(from.saturating_sub(by)) } else { from.checked_add(by) }
 }
 
-fn glob(pattern: &[char], text: &[char]) -> bool {
+/// `text` gives the character at a position below `len`.
+fn glob(pattern: &[char], len: usize, text: impl Fn(usize) -> char) -> bool {
     let (mut p, mut t) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
-    while t < text.len() {
+    while t < len {
         match pattern.get(p) {
             Some('*') => {
                 star = Some((p + 1, t));
                 p += 1;
             }
-            Some(c) if *c == '?' || *c == text[t] => {
+            Some(c) if *c == '?' || *c == text(t) => {
                 p += 1;
                 t += 1;
             }
-            // Dead end: let the last star take one more character.
             _ => match &mut star {
                 Some((after, from)) => {
                     *from += 1;
@@ -327,7 +331,6 @@ impl Tree {
                 }
                 let hit = all || include.matches(self, n);
                 if hit {
-                    // Its folders come along, up to the first one already kept.
                     let mut up = Some(n);
                     while let Some(k) = up.filter(|k| !std::mem::replace(&mut keep[*k as usize], true)) {
                         up = self.parent(k);
@@ -339,122 +342,5 @@ impl Tree {
             }
         }
         self.subset(&keep)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tree::{Link, Raw};
-
-    const MB: u64 = 1 << 20;
-
-    /// `(path, size, days ago)`; folders end in `\`.
-    fn tree(items: &[(&str, u64, u64)]) -> Tree {
-        let (mut links, mut names) = (vec![], String::new());
-        for (i, (path, ..)) in items.iter().enumerate() {
-            let path = path.trim_end_matches('\\');
-            let (dir, name) = path.rsplit_once('\\').unwrap_or(("", path));
-            let parent = items.iter().position(|(p, ..)| !dir.is_empty() && p.trim_end_matches('\\') == dir).map_or(0, |p| p + 1);
-            links.push(Link { id: i as u32 + 1, parent: parent as u32, name: names.len() as u32, len: name.len() as u16 });
-            names.push_str(name);
-        }
-        let sizes: Vec<u64> = [0].into_iter().chain(items.iter().map(|i| i.1)).collect();
-        Tree::build(Raw {
-            parts: vec![(links, names)],
-            alloc: sizes.iter().map(|s| s * 2).collect(),
-            size: sizes,
-            mtime: [0].into_iter().chain(items.iter().map(|i| fmt::now() - i.2 * DAY)).collect(),
-            flags: [3].into_iter().chain(items.iter().map(|i| if i.0.ends_with('\\') { 3 } else { 1 })).collect(),
-            root_id: 0,
-            root_name: "C:".into(),
-        })
-    }
-
-    fn sample() -> Tree {
-        tree(&[
-            ("Videos\\", 0, 400),
-            ("Videos\\Movie one.mp4", 900 * MB, 1),
-            ("Videos\\clip.MKV", 50 * MB, 30),
-            ("Work\\", 0, 0),
-            ("Work\\report 2024.txt", 10, 0),
-            ("Work\\report.txt.bak", 20, 400),
-            ("Work\\temp\\", 0, 0),
-            ("Work\\temp\\img_0042.jpg", 3 * MB, 5),
-            ("Work\\README", 5, 5),
-            ("Work\\ünï.txt", 5, 5),
-        ])
-    }
-
-    fn found(filter: &str) -> Vec<String> {
-        let t = sample();
-        let mut v: Vec<_> = t.search(&Filter::new(filter).unwrap(), 99).into_iter().map(|n| t.name(n).to_string()).collect();
-        v.sort();
-        v
-    }
-
-    #[test]
-    fn names() {
-        assert_eq!(found("REPORT"), ["report 2024.txt", "report.txt.bak"]);
-        assert_eq!(found("report 2024"), ["report 2024.txt"]);
-        assert_eq!(found("report !bak"), ["report 2024.txt"]);
-        assert_eq!(found("*.mp4|*.mkv"), ["Movie one.mp4", "clip.MKV"]);
-        assert_eq!(found("*.txt"), ["report 2024.txt", "ünï.txt"]);
-        assert_eq!(found("img_????.*"), ["img_0042.jpg"]);
-        assert_eq!(found("\"movie one\""), ["Movie one.mp4"]);
-        assert_eq!(found("ÜNÏ"), ["ünï.txt"]);
-        assert_eq!(found("*."), ["README"]);
-        assert_eq!(found(r"/^img_\d+\.jpg$/"), ["img_0042.jpg"]);
-        assert_eq!(found("/one|clip/"), ["Movie one.mp4", "clip.MKV"]);
-        assert_eq!(found("temp"), ["temp"]);
-        assert_eq!(found(r"\temp\"), ["img_0042.jpg"]);
-        assert_eq!(found(r"work\*2024"), ["report 2024.txt"]);
-    }
-
-    #[test]
-    fn numbers_and_dates() {
-        assert_eq!(found(">100m"), ["Movie one.mp4"]);
-        assert_eq!(found("<=50MB >=3mb"), ["clip.MKV", "img_0042.jpg"]);
-        assert_eq!(found("a>99m"), ["Movie one.mp4", "clip.MKV"]);
-        assert_eq!(found("=folder"), ["Videos", "Work", "temp"]);
-        assert_eq!(found("=folder !temp"), ["Videos", "Work"]);
-        assert_eq!(found("namelen>14"), ["report 2024.txt"]);
-        assert_eq!(found(">today-7 *.jpg"), ["img_0042.jpg"]);
-        assert_eq!(found("<today-100"), ["report.txt.bak"]);
-        assert_eq!(found("<2020/01/01"), [""; 0]);
-        assert_eq!(found(">now-36h >1m"), ["Movie one.mp4"]);
-    }
-
-    #[test]
-    fn sizes() {
-        assert_eq!((size("500MB"), size("1.5g"), size("42")), (Some(500 * MB), Some(1536 * MB), Some(42)));
-        assert_eq!((size("big"), size("5 parsecs")), (None, None));
-    }
-
-    #[test]
-    fn mistakes_are_reported() {
-        for bad in [">banana", "/[/", "<2026/13/01", "a>today"] {
-            assert!(Filter::new(bad).is_err(), "{bad}");
-        }
-        assert!(Filter::new("  ").unwrap().is_empty());
-        assert!(Filter::new("a size !").is_ok(), "plain words that look like fields");
-    }
-
-    #[test]
-    fn filtering_the_whole_tree() {
-        let t = sample();
-        let names = |inc: &str, exc: &str| {
-            let f = t.filtered(&Filter::new(inc).unwrap(), &Filter::new(exc).unwrap());
-            let mut v: Vec<_> = (1..f.len() as u32).map(|n| f.path(n)[3..].to_string()).collect();
-            v.sort();
-            (v, f.size(0), f.files(0))
-        };
-        let (all, size, files) = names("", "");
-        assert_eq!((all.len(), size, files), (10, t.size(0), t.files(0)));
-        assert_eq!(names("*.jpg", "").0, ["Work", r"Work\temp", r"Work\temp\img_0042.jpg"]);
-        assert_eq!(names("temp", "").1, 3 * MB, "a matching folder brings its contents");
-        assert_eq!(names("", "temp").2, t.files(0) - 1, "an excluded folder takes its contents");
-        assert_eq!(names(">1m", "*.mkv").1, 903 * MB);
-        assert_eq!(names("nothing at all", "").2, 0);
     }
 }

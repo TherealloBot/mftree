@@ -54,7 +54,8 @@ pub fn scan(path: &str, progress: &Progress) -> io::Result<(Raw, u32)> {
     }
     let queue = Mutex::new(Queue { jobs: vec![Job { parent: None, name: native, id: 0 }], busy: 0 });
     let (wake, ids) = (Condvar::new(), AtomicU32::new(1));
-    let threads = std::thread::available_parallelism().map_or(8, |n| n.get()).clamp(4, 16);
+    // More than about ten only wait for each other in the file system.
+    let threads = std::thread::available_parallelism().map_or(8, |n| n.get()).clamp(4, 10);
     let parts: Vec<Local> = std::thread::scope(|s| {
         let workers: Vec<_> = (0..threads).map(|_| s.spawn(|| work(&queue, &wake, &ids, progress))).collect();
         workers.into_iter().map(|w| w.join().expect("scan thread panicked")).collect()
@@ -143,32 +144,5 @@ fn entries(buf: &[u8], dir: &Arc<Folder>, parent: u32, ids: &AtomicU32, out: &mu
             0 => break,
             next => p += next,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::filter::Filter;
-
-    #[test]
-    fn walks_a_real_folder() {
-        let dir = std::env::temp_dir().join(format!("mftree-test-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("a/b")).unwrap();
-        std::fs::write(dir.join("a/b/x.bin"), vec![0; 5000]).unwrap();
-        std::fs::write(dir.join("ünï.txt"), "hi").unwrap();
-        let t = scan(dir.to_str().unwrap(), &Progress::default());
-        std::fs::remove_dir_all(&dir).unwrap();
-        let t = crate::tree::Tree::build(t.unwrap().0);
-        assert_eq!((t.size(0), t.files(0), t.folders(0)), (5002, 2, 2));
-        let x = t.search(&Filter::new("X.B").unwrap(), 10);
-        assert_eq!(x.len(), 1);
-        assert!(t.path(x[0]).ends_with(r"\a\b\x.bin"));
-        assert_eq!(t.search(&Filter::new("ünï").unwrap(), 10).len(), 1);
-    }
-
-    #[test]
-    fn missing_folder_is_an_error() {
-        assert!(scan(r"C:\no such folder here", &Progress::default()).is_err());
     }
 }

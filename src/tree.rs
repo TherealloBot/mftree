@@ -1,5 +1,8 @@
 //! The scanned drive as flat arrays. Nodes are indexes; the root is node 0.
-use std::collections::HashMap;
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap},
+};
 
 pub type Node = u32;
 pub const ROOT: Node = 0;
@@ -74,7 +77,6 @@ impl Tree {
         t.mtime.push(raw.mtime[raw.root_id as usize]);
         t.dir.push(true);
 
-        // Folder id -> node, and which files already had their clusters counted.
         let mut node_of = vec![NONE; raw.flags.len()];
         node_of[raw.root_id as usize] = ROOT;
         let mut parent_id = Vec::with_capacity(n);
@@ -119,7 +121,6 @@ impl Tree {
         for (new, old) in kept.iter().enumerate() {
             new_id[*old] = new as Node;
         }
-        // Folder totals are summed again from what is left.
         let own = |v: &[u64]| kept.iter().map(|i| if self.dir[*i] { 0 } else { v[*i] }).collect::<Vec<_>>();
         let mut t = Tree {
             parent: kept.iter().map(|i| new_id[self.parent[*i] as usize]).collect(),
@@ -162,14 +163,27 @@ impl Tree {
             }
         }
         let mut ready: Vec<usize> = (1..n).filter(|i| self.dir[*i] && pending[*i] == 0).collect();
-        while let Some(i) = ready.pop() {
-            let p = self.parent[i] as usize;
-            self.size[p] += self.size[i];
-            self.alloc[p] += self.alloc[i];
-            self.files[p] += self.files[i];
-            self.folders[p] += self.folders[i];
+        loop {
+            while let Some(i) = ready.pop() {
+                let p = self.parent[i] as usize;
+                self.size[p] += self.size[i];
+                self.alloc[p] += self.alloc[i];
+                self.files[p] += self.files[i];
+                self.folders[p] += self.folders[i];
+                pending[p] -= 1;
+                if pending[p] == 0 && p != 0 {
+                    ready.push(p)
+                }
+            }
+            // Folders moved during a scan of a live drive can end up inside each other. Those never
+            // become ready, so take one out of the loop and put it under the root.
+            let Some(i) = (1..n).find(|i| self.dir[*i] && pending[*i] > 0) else { break };
+            let p = std::mem::replace(&mut self.parent[i], ROOT) as usize;
+            self.folders[p] -= 1;
+            self.folders[0] += 1;
+            pending[0] += 1;
             pending[p] -= 1;
-            if pending[p] == 0 && p != 0 {
+            if pending[p] == 0 {
                 ready.push(p)
             }
         }
@@ -227,7 +241,7 @@ impl Tree {
         }
         // Largest first, so an extension's id is also its rank.
         let mut order: Vec<u32> = (0..self.exts.len() as u32).collect();
-        order.sort_by_key(|i| std::cmp::Reverse(self.exts[*i as usize].alloc));
+        order.sort_by_key(|i| Reverse(self.exts[*i as usize].alloc));
         let mut rank = vec![0; order.len()];
         for (r, i) in order.iter().enumerate() {
             rank[*i as usize] = r as u32
@@ -284,7 +298,7 @@ impl Tree {
     /// Largest first.
     pub fn children_by_space(&self, n: Node) -> Vec<Node> {
         let mut kids = self.children(n).to_vec();
-        kids.sort_unstable_by_key(|c| std::cmp::Reverse(self.alloc(*c)));
+        kids.sort_unstable_by_key(|c| Reverse(self.alloc(*c)));
         kids
     }
 
@@ -299,7 +313,14 @@ impl Tree {
     }
 
     pub fn path(&self, n: Node) -> String {
-        let mut s = self.ancestry(n).iter().map(|n| self.name(*n)).collect::<Vec<_>>().join("\\");
+        let above = self.ancestry(n);
+        let mut s = String::with_capacity(above.iter().map(|n| self.name[*n as usize].1 as usize + 1).sum());
+        for (i, n) in above.into_iter().enumerate() {
+            if i > 0 {
+                s.push('\\');
+            }
+            s.push_str(self.name(n));
+        }
         if s.ends_with(':') {
             s.push('\\')
         }
@@ -308,13 +329,17 @@ impl Tree {
 
     /// The `max` nodes accepted by `keep` with the largest `key`, in order.
     pub fn largest(&self, max: usize, key: impl Fn(Node) -> u64, keep: impl Fn(Node) -> bool) -> Vec<Node> {
-        let mut v: Vec<Node> = (0..self.len() as u32).filter(|n| keep(*n)).collect();
-        let key = |n: &Node| std::cmp::Reverse(key(*n));
-        if v.len() > max {
-            v.select_nth_unstable_by_key(max, key);
-            v.truncate(max);
+        let mut best = BinaryHeap::with_capacity(max + 1);
+        for n in 0..self.len() as Node {
+            let k = key(n);
+            let too_small = best.len() == max && best.peek().is_none_or(|Reverse((least, _))| k <= *least);
+            if !too_small && keep(n) {
+                best.push(Reverse((k, n)));
+                if best.len() > max {
+                    best.pop();
+                }
+            }
         }
-        v.sort_by_key(key);
-        v
+        best.into_sorted_vec().into_iter().map(|Reverse((_, n))| n).collect()
     }
 }

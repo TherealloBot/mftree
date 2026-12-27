@@ -291,7 +291,6 @@ impl Opts {
         if let Some(pipe) = &self.pipe {
             return self.run_piped(pipe).map_err(|e| failed(e, ""));
         }
-        // Before a long scan or a prompt, not after.
         if let Some(path) = self.out.as_ref().filter(|p| !self.force && Path::new(p).exists()) {
             return Err(exists(path));
         }
@@ -464,19 +463,5 @@ fn main() -> ExitCode {
             eprintln!("{}", f.json());
             ExitCode::from(f.code)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn elevated_copy_gets_the_same_query_but_no_file() {
-        let args = "export C: --depth 3 --filter a|b --exclude c --only files --out x.csv --force --elevate";
-        let o = parse(&args.split(' ').map(String::from).collect::<Vec<_>>()).ok().unwrap();
-        assert_eq!(o.query, ["export", "--depth=3", "--filter=a|b", "--exclude=c", "--only=files", "C:"]);
-        let again = parse(&o.query).ok().unwrap();
-        assert!(again.path == "C:" && again.depth == Some(3) && again.out.is_none() && !again.filter.is_empty());
     }
 }

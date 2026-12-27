@@ -1,114 +1,86 @@
 //! The treemap panel.
-use super::{
-    Mftree,
-    browser::Browser,
-    theme::{self, *},
-    view::button,
-};
+use super::{Mftree, theme::*, view::button};
 use gpui::{
-    App, BorderStyle, Bounds, ClickEvent, Context, Div, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Pixels, Point, RenderImage, SharedString, StatefulInteractiveElement, Styled, TextAlign, TextRun, Window,
-    canvas, div, outline, point, prelude::FluentBuilder, px, rgb, size,
+    App, Bounds, ClickEvent, Context, Div, FontWeight, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, Point, Rgba, ShapedLine, SharedString, Size, StatefulInteractiveElement, Styled, TextAlign, TextRun,
+    Window, canvas, div, fill, point, prelude::FluentBuilder, px, quad, rgb, size,
 };
 use mftree::{
-    fmt,
+    fmt::bytes,
     tree::{Node, ROOT, Tree},
-    treemap::{self, LABEL_H, Rect},
+    treemap::{self, Card, HEADER, Kind, Rect},
 };
-use std::{rc::Rc, sync::Arc};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 
-/// Outlining more selected items than this would only slow drawing down.
-const MAX_OUTLINES: usize = 200;
+/// Space around the whole map.
+const MARGIN: f32 = 6.0;
 
-/// The treemap on screen, and what it was drawn from. Its layout is in device pixels.
+/// The treemap on screen, and what it was laid out from.
 pub struct Drawn {
     tree: Arc<Tree>,
     root: Node,
-    size: (u32, u32),
-    /// Device pixels per point.
-    scale: f32,
+    size: Size<Pixels>,
     origin: Point<Pixels>,
-    file_type: Option<u32>,
     layout: Rc<treemap::Map>,
-    image: Arc<RenderImage>,
 }
 
 impl Mftree {
-    /// Brings the treemap up to date, reusing whatever still fits.
-    fn draw_map(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Option<(Rc<treemap::Map>, Arc<RenderImage>)> {
+    fn lay_out_map(&mut self, bounds: Bounds<Pixels>) -> Option<Rc<treemap::Map>> {
         let b = &self.loaded.as_ref()?.browser;
-        let scale = window.scale_factor();
-        let device = |p: Pixels| (f32::from(p) * scale).round().max(1.0) as u32;
-        let (w, h) = (device(bounds.size.width), device(bounds.size.height));
-        let old = self.map.take();
-        let layout = old
-            .as_ref()
-            .filter(|d| Arc::ptr_eq(&d.tree, &b.tree) && (d.root, d.size, d.scale) == (b.map_root, (w, h), scale))
-            .map(|d| d.layout.clone());
-        let image = old.as_ref().filter(|d| layout.is_some() && d.file_type == b.file_type).map(|d| d.image.clone());
-        let layout = layout.unwrap_or_else(|| Rc::new(treemap::layout(&b.tree, b.map_root, w as f32, h as f32, scale)));
-        let image = match image {
-            Some(image) => image,
-            None => {
-                if let Some(old) = old {
-                    _ = window.drop_image(old.image);
-                }
-                paint(b, &layout, w, h)?
-            }
+        let size = bounds.size;
+        let layout = match self.map.take() {
+            Some(d) if Arc::ptr_eq(&d.tree, &b.tree) && (d.root, d.size) == (b.map_root, size) => d.layout,
+            _ => Rc::new(treemap::layout(&b.tree, b.map_root, size.width.into(), size.height.into())),
         };
-        self.map = Some(Drawn {
-            tree: b.tree.clone(),
-            root: b.map_root,
-            size: (w, h),
-            scale,
-            origin: bounds.origin,
-            file_type: b.file_type,
-            layout: layout.clone(),
-            image: image.clone(),
-        });
-        Some((layout, image))
+        self.map = Some(Drawn { tree: b.tree.clone(), root: b.map_root, size, origin: bounds.origin, layout: layout.clone() });
+        Some(layout)
     }
 
     fn map_node_at(&self, position: Point<Pixels>) -> Option<Node> {
         let (map, l) = (self.map.as_ref()?, self.loaded.as_ref()?);
-        if !Arc::ptr_eq(&map.tree, &l.browser.tree) {
-            return None;
-        }
         let p = position - map.origin;
-        map.layout.at(f32::from(p.x) * map.scale, f32::from(p.y) * map.scale)
+        map.layout.at(p.x.into(), p.y.into()).filter(|_| Arc::ptr_eq(&map.tree, &l.browser.tree))
     }
 
     pub fn map_view(&self, cx: &mut Context<Self>) -> Div {
-        let base = div().relative().flex_none().h(self.map_height).bg(rgb(PANEL));
+        let base = div().relative().flex_none().h(self.map_height).p(px(MARGIN)).bg(rgb(EDITOR));
         let Some(b) = self.loaded.as_ref().map(|l| &l.browser) else { return base };
-        let tree = b.tree.clone();
-        let mut outlined: Vec<(Node, u32)> = b.hovered.map(|n| (n, TEXT)).into_iter().collect();
-        if b.marked.len() <= MAX_OUTLINES {
-            outlined.extend(b.marked.iter().filter(|n| **n != ROOT).map(|n| (*n, WHITE)));
-        }
+        let (tree, file_type, hovered) = (b.tree.clone(), b.file_type, b.hovered);
+        let mut rings: HashMap<Node, u32> = b.hovered.map(|n| (n, MUTED)).into_iter().collect();
+        rings.extend(b.marked.iter().filter(|n| **n != ROOT).map(|n| (*n, ACCENT)));
         let this = cx.entity();
         let picture = canvas(
-            move |bounds, window, cx| this.update(cx, |this, _| this.draw_map(bounds, window)),
-            move |bounds, drawn, window, cx| {
-                let Some((layout, image)) = drawn else { return };
-                _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
-                let scale = window.scale_factor();
-                let place = |r: Rect| Bounds {
-                    origin: bounds.origin + point(px(r.x / scale), px(r.y / scale)),
-                    size: size(px(r.w / scale), px(r.h / scale)),
-                };
-                for (r, folder) in &layout.boxes {
-                    label(&tree, *folder, place(*r), TEXT, window, cx);
-                }
-                for c in &layout.cells {
+            move |bounds, _, cx| this.update(cx, |this, _| this.lay_out_map(bounds)),
+            move |bounds, layout, window, cx| {
+                let Some(layout) = layout else { return };
+                let place = |r: Rect| Bounds { origin: bounds.origin + point(px(r.x), px(r.y)), size: size(px(r.w), px(r.h)) };
+                for c in &layout.cards {
                     let spot = place(c.rect);
-                    if spot.size.width >= px(80.0) && spot.size.height > px(16.0) {
-                        label(&tree, c.node, spot, WHITE, window, cx);
+                    let color = mix(rgb(PANEL), WHITE, 0.025 * c.depth.min(6) as f32);
+                    window.paint_quad(quad(spot, px(6.0), color, px(1.0), mix(color, WHITE, 0.06), Default::default()));
+                    header(&tree, c, spot, window, cx);
+                }
+                for t in &layout.tiles {
+                    let shown = file_type.is_none() || (t.kind != Kind::Rest && file_type == leading_type(&tree, t.node));
+                    let mut color = tile_color(&tree, t.node, t.kind);
+                    if !shown {
+                        color = mix(color, EDITOR, 0.75);
+                    } else if hovered == Some(t.node) && t.kind != Kind::Rest {
+                        color = mix(color, WHITE, 0.12);
+                    }
+                    let spot = place(t.rect);
+                    let corner = (t.rect.w.min(t.rect.h) / 4.0).min(4.0);
+                    window.paint_quad(fill(spot, color).corner_radii(px(corner)));
+                    if shown && t.kind != Kind::Rest {
+                        caption(&tree, t.node, spot, window, cx);
                     }
                 }
-                for (node, color) in outlined {
-                    if let Some(r) = layout.find(node) {
-                        window.paint_quad(outline(place(r), rgb(color), BorderStyle::Solid));
+                let cards = layout.cards.iter().flat_map(|c| chain(&tree, c).into_iter().map(|n| (c.rect, n, 6.0)));
+                let tiles = layout.tiles.iter().filter(|t| t.kind != Kind::Rest).map(|t| (t.rect, t.node, 4.0));
+                for (r, node, corner) in cards.chain(tiles) {
+                    if let Some(color) = rings.get(&node) {
+                        let clear = Rgba { a: 0.0, ..rgb(BLACK) };
+                        window.paint_quad(quad(place(r), px(corner), clear, px(2.0), rgb(*color), Default::default()));
                     }
                 }
             },
@@ -150,55 +122,88 @@ impl Mftree {
             let out = button("map-out", "Show whole drive")
                 .occlude()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.browse(cx, |b| b.zoom_map(ROOT))));
-            d.child(div().absolute().bottom_2().right_2().child(out))
+            d.child(div().absolute().bottom_3().right_3().child(out))
         })
     }
 }
 
-fn paint(b: &Browser, layout: &treemap::Map, w: u32, h: u32) -> Option<Arc<RenderImage>> {
-    let color = |n: Node| {
-        let rank = b.tree.ext(n);
-        let c = if b.tree.is_dir(n) { rgb(BORDER) } else { type_color(rank) };
-        // The light adds about half again, so start darker.
-        let c = mix(c, BLACK, 0.36);
-        let c = if b.file_type.is_some() && b.file_type != rank { mix(c, EDITOR, 0.82) } else { c };
-        [c.r, c.g, c.b]
-    };
-    let back = rgb(theme::PANEL);
-    let pixels = treemap::render(layout, w as usize, h as usize, [back.r, back.g, back.b], color);
-    let frame = image::Frame::new(image::RgbaImage::from_raw(w, h, pixels)?);
-    Some(Arc::new(RenderImage::new(vec![frame])))
+/// The type of a file, or of the largest file down the largest folders.
+fn leading_type(t: &Tree, mut n: Node) -> Option<u32> {
+    while let Some(largest) = t.children(n).iter().max_by_key(|c| t.alloc(**c)) {
+        n = *largest;
+    }
+    t.ext(n)
 }
 
-/// Writes an item's name and space at the top of its box, shortening the name to fit.
-fn label(tree: &Tree, node: Node, spot: Bounds<Pixels>, color: u32, window: &mut Window, cx: &mut App) {
+fn tile_color(t: &Tree, n: Node, kind: Kind) -> Rgba {
+    match kind {
+        Kind::File => mix(type_color(t.ext(n)), EDITOR, 0.32),
+        Kind::Folder => mix(type_color(leading_type(t, n)), EDITOR, 0.48),
+        Kind::Rest => mix(rgb(BORDER), EDITOR, 0.55),
+    }
+}
+
+fn shape(text: &str, points: f32, weight: FontWeight, color: Rgba, window: &Window) -> ShapedLine {
+    let text: SharedString = text.replace(['\n', '\r'], " ").into();
     let mut font = window.text_style().font();
     font.family = FONT.into();
-    let shape = |text: String| {
-        let text: SharedString = text.replace(['\n', '\r'], " ").into();
-        let run = TextRun {
-            len: text.len(),
-            font: font.clone(),
-            color: rgb(color).into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        window.text_system().shape_line(text, px(10.5), &[run], None)
-    };
-    let (name, end) = (tree.name(node), if tree.is_dir(node) { "\\" } else { "" });
-    let amount = fmt::bytes(tree.alloc(node));
-    let room = spot.size.width - px(8.0);
-    let mut line = shape(format!("{name}{end} ({amount})"));
-    if line.width > room {
-        let letters = name.chars().count();
-        let average = line.width / (letters + amount.len() + 3) as f32;
-        let cut = ((line.width - room) / average).ceil() as usize + 2;
-        if cut >= letters {
-            return;
-        }
-        let short: String = name.chars().take(letters - cut).collect();
-        line = shape(format!("{short}… ({amount})"));
+    font.weight = weight;
+    let run =
+        TextRun { len: text.len(), font, color: color.into(), background_color: None, underline: None, strikethrough: None };
+    window.text_system().shape_line(text, px(points), &[run], None)
+}
+
+/// Like `shape`, shortened to fit. `None` if hardly anything would be left.
+fn shape_within(text: &str, room: Pixels, points: f32, weight: FontWeight, color: Rgba, window: &Window) -> Option<ShapedLine> {
+    let line = shape(text, points, weight, color, window);
+    if line.width <= room {
+        return Some(line);
     }
-    _ = line.paint(spot.origin + point(px(4.0), px(0.0)), px(LABEL_H + 1.0), TextAlign::Left, None, window, cx);
+    let letters = text.chars().count();
+    let keep = (letters as f32 * (room / line.width)) as usize;
+    let short: String = text.chars().take(keep.saturating_sub(2)).collect();
+    (keep > 4).then(|| shape(&format!("{}…", short.trim_end()), points, weight, color, window))
+}
+
+fn draw(line: &ShapedLine, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    _ = line.paint(at, px(14.0), TextAlign::Left, None, window, cx);
+}
+
+/// The folders sharing a card, outermost first.
+fn chain(t: &Tree, card: &Card) -> Vec<Node> {
+    let above = t.ancestry(card.node);
+    above.into_iter().skip_while(|n| *n != card.outer).collect()
+}
+
+/// Name on the left of a card's top, space used on the right.
+fn header(t: &Tree, card: &Card, spot: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let top = spot.origin.y + px((HEADER - 14.0) / 2.0);
+    let (left, right) = (spot.origin.x + px(7.0), spot.origin.x + spot.size.width - px(7.0));
+    let amount = shape(&bytes(t.alloc(card.outer)), 10.5, FontWeight::NORMAL, rgb(FAINT), window);
+    let mut room = right - left;
+    if room > amount.width + px(60.0) {
+        draw(&amount, point(right - amount.width, top), window, cx);
+        room -= amount.width + px(8.0);
+    }
+    let names: Vec<_> = chain(t, card).into_iter().map(|n| t.name(n)).collect();
+    if let Some(name) = shape_within(&names.join(" / "), room, 11.5, FontWeight::SEMIBOLD, rgb(TEXT), window) {
+        draw(&name, point(left, top), window, cx);
+    }
+}
+
+/// Name, and space used below it, on tiles with room for them.
+fn caption(t: &Tree, n: Node, spot: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    if spot.size.width < px(46.0) || spot.size.height < px(20.0) {
+        return;
+    }
+    let room = spot.size.width - px(12.0);
+    let at = spot.origin + point(px(6.0), px(4.0));
+    let Some(name) = shape_within(t.name(n), room, 11.0, FontWeight::MEDIUM, rgb(WHITE), window) else { return };
+    draw(&name, at, window, cx);
+    if spot.size.height >= px(38.0) {
+        let amount = shape(&bytes(t.alloc(n)), 10.5, FontWeight::NORMAL, Rgba { a: 0.65, ..rgb(WHITE) }, window);
+        if amount.width <= room {
+            draw(&amount, at + point(px(0.0), px(15.0)), window, cx);
+        }
+    }
 }

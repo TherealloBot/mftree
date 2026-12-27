@@ -231,6 +231,10 @@ impl Mftree {
         filter
     }
 
+    fn filter_texts(&self) -> [String; 2] {
+        [Field::Include, Field::Exclude].map(|f| self.inputs[f as usize].text.clone())
+    }
+
     /// Shows only what the include and exclude filters leave.
     fn apply_filters(&mut self, cx: &mut Context<Self>) {
         cx.notify();
@@ -245,11 +249,13 @@ impl Mftree {
             return;
         }
         let (full, from) = (l.full.clone(), l.full.clone());
+        let texts = self.filter_texts();
         Self::background(
             cx,
             move || Arc::new(full.filtered(&include, &exclude)),
             move |this, tree, cx| {
-                if let Some(l) = this.loaded.as_mut().filter(|l| Arc::ptr_eq(&l.full, &from)) {
+                let is_current = this.filter_texts() == texts;
+                if let Some(l) = this.loaded.as_mut().filter(|l| is_current && Arc::ptr_eq(&l.full, &from)) {
                     l.show(tree);
                     this.search(cx);
                 }

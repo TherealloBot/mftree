@@ -146,7 +146,7 @@ impl Mftree {
                     .w(px(9.0))
                     .h(s.height)
                     .rounded_sm()
-                    .bg(rgb(if held { FAINT } else { BORDER }))
+                    .bg(rgb(if held { FAINT } else { SCROLLBAR }))
                     .hover(|s| s.bg(rgb(FAINT)))
                     .occlude()
                     .on_mouse_down(

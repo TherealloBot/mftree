@@ -10,13 +10,13 @@ use windows::{
         UI::{
             Shell::{
                 CMF_CANRENAME, CMF_EXPLORE, CMF_NORMAL, CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX,
-                Common::ITEMIDLIST, IContextMenu, IContextMenu2, IContextMenu3, ILFree, IShellFolder, SHBindToParent,
-                SHParseDisplayName,
+                Common::ITEMIDLIST, IContextMenu, IContextMenu2, IContextMenu3, ILFree, IShellFolder, SEE_MASK_NOASYNC,
+                SEE_MASK_UNICODE, SHBindToParent, SHParseDisplayName,
             },
             WindowsAndMessaging::{
                 CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetCursorPos, PostMessageW,
                 RegisterClassW, SW_SHOWNORMAL, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
-                WINDOW_EX_STYLE, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL, WNDCLASSW, WS_POPUP,
+                WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -88,8 +88,8 @@ unsafe fn run(path: &str) -> Result<()> {
             let id = (chosen - FIRST) as usize;
             let info = CMINVOKECOMMANDINFOEX {
                 cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
-                // 0x4000 (UNICODE), 0x100 (NOASYNC): finish on this thread, which is about to end.
-                fMask: CMIC_MASK_PTINVOKE | 0x4100,
+                // NOASYNC: finish on this thread, which is about to end.
+                fMask: CMIC_MASK_PTINVOKE | SEE_MASK_UNICODE | SEE_MASK_NOASYNC,
                 hwnd: owner.0,
                 lpVerb: PCSTR(id as *const u8),
                 lpVerbW: PCWSTR(id as *const u16),
@@ -116,9 +116,11 @@ unsafe fn owner_window() -> Result<Owner> {
             lpszClassName: w!("mftree-menu"),
             ..Default::default()
         };
-        RegisterClassW(&class); // fails harmlessly after the first time
+        // Fails harmlessly after the first time.
+        RegisterClassW(&class);
         let h = CreateWindowExW(
-            WINDOW_EX_STYLE(0x80), // tool window: no taskbar button
+            // No taskbar button.
+            WS_EX_TOOLWINDOW,
             w!("mftree-menu"),
             w!(""),
             WS_POPUP,

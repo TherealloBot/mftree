@@ -16,7 +16,7 @@ The MFT needs administrator rights and an NTFS drive. mftree asks for them when 
 - **File View**: the 1,000 largest files, or search results.
 - **Selecting**: `Ctrl` and `Shift` select several items. The status bar adds them up.
 - **File types**: click one to highlight it in the treemap.
-- **Treemap**: click a block to find it in the tree. Drawn the way WizTree does it.
+- **Treemap**: folders are cards and files are tiles, sized by disk space. Click one to find it in the tree. The smallest items are grouped in grey.
 - **Export CSV**: saves what is shown. Right-click a folder to export just that. Excel opens at most 1,048,576 rows.
 - **Right-click**: show in Explorer, copy paths, or open the Windows menu. `Shift`+right-click opens the Windows menu directly.
 - `F5` rescans.
@@ -62,15 +62,17 @@ With `--elevate`, the elevated copy only sends results back. Files from `--out` 
 
 | File | Job |
 |---|---|
+| `src/lib.rs` | `scan`: picks the MFT or the folder scan |
 | `src/mft.rs` | Reads and decodes the MFT, skipping parts its bitmap marks unused |
 | `src/walk.rs` | Folder scan used when the MFT isn't available |
 | `src/tree.rs` | The scanned drive as flat arrays |
-| `src/treemap.rs` | Cushion treemap |
 | `src/filter.rs` | The filter language |
-| `src/shellmenu.rs` | The Windows right-click menu |
+| `src/treemap.rs` | Treemap layout |
 | `src/export.rs` | CSV |
+| `src/win.rs`, `src/shellmenu.rs` | Windows: drives, raw reads, admin rights, right-click menu |
 | `src/elevate.rs` | Runs an elevated copy and reads its output |
 | `src/bin/mftree-cli.rs` | The command line |
-| `src/ui/` | The window, built with [GPUI](https://gpui.rs) |
+| `src/ui/browser.rs` | Everything tied to the tree on screen: rows, selection, scrolling |
+| `src/ui/` | The rest of the window, built with [GPUI](https://gpui.rs) |
 
 Hard links: every name counts toward size, but disk space is counted once. The folder scan can't tell links apart, so it counts their space each time.

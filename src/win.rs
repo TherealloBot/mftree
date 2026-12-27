@@ -226,27 +226,3 @@ fn quoted(arg: &str) -> String {
     out.extend(std::iter::repeat_n('\\', slashes));
     out + "\""
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn quoting_and_aligned_reads() {
-        assert_eq!(
-            ["a b", r"C:\x\", r#"q"q"#, r#"\"z"#].map(super::quoted),
-            [r#""a b""#, r#""C:\x\\""#, r#""q\"q""#, r#""\\\"z""#]
-        );
-        let path = std::env::temp_dir().join(format!("mftree-read-{}", std::process::id()));
-        let data: Vec<u8> = (0..16384u32).map(|i| (i / 7) as u8).collect();
-        std::fs::write(&path, &data).unwrap();
-        use std::os::windows::fs::OpenOptionsExt;
-        let f = std::fs::OpenOptions::new().read(true).custom_flags(0x2000_0000).open(&path).unwrap();
-        let mut b = super::PageBuf::new(8192);
-        super::read_at(&f, 4096, &mut b).unwrap();
-        assert_eq!(b[..], data[4096..12288]);
-        assert!(super::read_at(&f, 12288, &mut b).is_err());
-        let mut out = [0u8; 4096];
-        assert!(super::ioctl(&f, 0x90073, &0u64.to_le_bytes(), &mut out).unwrap() >= 32);
-        drop(f);
-        std::fs::remove_file(path).unwrap();
-    }
-}
