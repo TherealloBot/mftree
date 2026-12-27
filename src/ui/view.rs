@@ -1,10 +1,10 @@
 //! Rendering.
 use super::{Col, Drag, Field, List, Mftree, ROW, Tab, theme::*};
 use gpui::{
-    AnyElement, ClickEvent, Context, CursorStyle, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, TextAlign,
-    TextRun, Window, WindowControlArea, anchored, canvas, deferred, div, outline, point, prelude::FluentBuilder, px, relative,
-    rgb, size, uniform_list,
+    AnyElement, AppContext, ClickEvent, Context, CursorStyle, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement,
+    Styled, TextAlign, TextRun, Window, WindowControlArea, anchored, canvas, deferred, div, outline, point,
+    prelude::FluentBuilder, px, relative, rgb, size, uniform_list,
 };
 use mftree::{
     Method,
@@ -72,6 +72,25 @@ fn node_icon(tree: &Tree, node: Node) -> AnyElement {
     div().flex_none().w(px(16.0)).pl(px(2.0)).child(dot).into_any_element()
 }
 
+struct Tip(&'static str);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(PANEL))
+            .shadow_md()
+            .font_family("Segoe UI")
+            .text_size(px(12.0))
+            .text_color(rgb(TEXT))
+            .child(self.0)
+    }
+}
+
 impl Render for Mftree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -94,7 +113,7 @@ impl Render for Mftree {
                     }
                 }),
             )
-            .child(self.title_bar(window))
+            .child(self.title_bar(window, cx))
             .child(self.toolbar(cx))
             .children(self.filter_bar.then(|| self.filter_row(window, cx)))
             .child(self.tabs(window, cx))
@@ -130,7 +149,7 @@ impl Render for Mftree {
 }
 
 impl Mftree {
-    fn title_bar(&self, window: &Window) -> Div {
+    fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let control = |id: &'static str, glyph: &'static str, area, hover: u32| {
             div()
                 .id(id)
@@ -156,18 +175,53 @@ impl Mftree {
                 div()
                     .id("drag")
                     .flex()
-                    .flex_1()
+                    .flex_none()
                     .items_center()
                     .gap_2()
-                    .px_3()
+                    .pl_3()
+                    .pr_2()
                     .window_control_area(WindowControlArea::Drag)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("mftree"))
-                    .children(self.scan.as_ref().map(|s| div().text_color(rgb(MUTED)).child(s.tree.name(0).to_string())))
-                    .when(self.admin, |d| d.child(div().text_color(rgb(FAINT)).child("Administrator"))),
+                    .children(
+                        self.scan
+                            .as_ref()
+                            .map(|s| div().max_w(px(500.0)).truncate().text_color(rgb(MUTED)).child(s.tree.name(0).to_string())),
+                    ),
             )
+            .child(self.shield(cx))
+            .child(div().id("drag-rest").flex_1().window_control_area(WindowControlArea::Drag))
             .child(control("min", "\u{e921}", WindowControlArea::Min, HOVER))
             .child(control("max", if window.is_maximized() { "\u{e923}" } else { "\u{e922}" }, WindowControlArea::Max, HOVER))
             .child(control("close", "\u{e8bb}", WindowControlArea::Close, 0xc42b1c))
+    }
+
+    /// Shows whether we have admin rights, and asks for them when clicked.
+    fn shield(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let admin = self.admin;
+        div()
+            .id("shield")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .my_auto()
+            .size(px(24.0))
+            .rounded_md()
+            .font_family(ICONS)
+            .text_size(px(14.0))
+            .text_color(rgb(if admin { GREEN } else { YELLOW }))
+            .child("\u{ea18}")
+            .tooltip(move |_, cx| {
+                cx.new(|_| {
+                    Tip(if admin { "Running as administrator" } else { "Restart as administrator for a faster, complete scan" })
+                })
+                .into()
+            })
+            .when(!admin, |d| {
+                d.cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.restart_as_admin(cx)))
+            })
     }
 
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
@@ -216,13 +270,6 @@ impl Mftree {
                     this.stop();
                     cx.notify();
                 })),
-            })
-            .when(!self.admin && drive.is_some_and(|d| d.ntfs), |d| {
-                d.child(
-                    button("admin", "Restart as administrator")
-                        .text_color(rgb(YELLOW))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.restart_as_admin(cx))),
-                )
             })
             .child(
                 button("filter", if self.is_filtered() { "Filtered" } else { "Filter" })
