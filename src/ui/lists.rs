@@ -3,7 +3,7 @@ use super::{
     Drag, Field, MAX_FILES, Mftree, ROW,
     browser::{Browser, Col, List, Tab},
     theme::*,
-    view::{button, icon, meter},
+    view::{icon, meter},
 };
 use gpui::{
     AnyElement, ClickEvent, Context, Div, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Stateful,
@@ -96,26 +96,11 @@ fn node_icon(t: &Tree, n: Node) -> Div {
 impl Mftree {
     pub fn lists(&self, cx: &mut Context<Self>) -> Div {
         let main = match self.loaded.as_ref().map(|l| &l.browser) {
-            None => self.welcome(cx),
+            None => table(),
             Some(b) if b.tab == Tab::Tree => self.tree_table(b, cx),
             Some(b) => self.file_table(b, cx),
         };
         div().flex().flex_1().min_h_0().child(main).child(self.type_panel(cx))
-    }
-
-    fn welcome(&self, cx: &mut Context<Self>) -> Div {
-        let body = table().items_center().justify_center().gap_2();
-        if self.running.is_some() {
-            return body.text_color(rgb(MUTED)).child("Scanning…");
-        }
-        body.child(div().text_size(px(18.0)).child("Choose a drive to see what's using it"))
-            .child(div().text_color(rgb(MUTED)).child("Results appear here, largest folders first."))
-            .child(
-                button("scan-big", "Scan")
-                    .mt_2()
-                    .border_color(rgb(ACCENT))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.scan_drive(cx))),
-            )
     }
 
     /// A list of equally tall rows with its scrollbar.
