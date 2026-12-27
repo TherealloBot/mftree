@@ -37,6 +37,7 @@ unsafe extern "system" {
     fn CloseHandle(h: Raw) -> i32;
     fn VirtualAlloc(addr: Raw, len: usize, kind: u32, protect: u32) -> *mut u8;
     fn VirtualFree(addr: *mut u8, len: usize, kind: u32) -> i32;
+    fn FileTimeToLocalFileTime(utc: *const u64, local: *mut u64) -> i32;
     fn GetLogicalDrives() -> u32;
     fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
     fn GetVolumeInformationW(root: *const u16, name: *mut u16, nl: u32, serial: *mut u32, max: *mut u32, flags: *mut u32, fs: *mut u16, fl: u32) -> i32;
@@ -191,4 +192,11 @@ pub fn relaunch_as_admin(args: &str) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let r = unsafe { ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&exe.to_string_lossy()).as_ptr(), wide(args).as_ptr(), null_mut(), 1) };
     r > 32
+}
+
+/// Converts a UTC FILETIME to local time.
+pub fn local_time(utc: u64) -> u64 {
+    let mut local = 0;
+    unsafe { FileTimeToLocalFileTime(&utc, &mut local) };
+    local
 }
