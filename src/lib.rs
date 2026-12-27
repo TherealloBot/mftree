@@ -1,6 +1,7 @@
 //! Fast disk usage scanning for Windows.
 pub mod mft;
 pub mod tree;
+pub mod treemap;
 pub mod walk;
 pub mod win;
 
