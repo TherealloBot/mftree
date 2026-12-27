@@ -1,8 +1,10 @@
 //! Fast disk usage scanning for Windows.
 pub mod elevate;
 pub mod export;
+pub mod filter;
 pub mod fmt;
 pub mod mft;
+pub mod shellmenu;
 pub mod tree;
 pub mod treemap;
 pub mod walk;

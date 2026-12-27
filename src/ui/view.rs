@@ -1,10 +1,10 @@
 //! Rendering.
-use super::{Col, Drag, List, Mftree, ROW, Tab, theme::*};
+use super::{Col, Drag, Field, List, Mftree, ROW, Tab, theme::*};
 use gpui::{
     AnyElement, ClickEvent, Context, CursorStyle, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, TextAlign,
-    TextRun, Window, WindowControlArea, anchored, canvas, deferred, div, fill, linear_color_stop, linear_gradient, outline,
-    point, prelude::FluentBuilder, px, relative, rgb, size, uniform_list,
+    TextRun, Window, WindowControlArea, anchored, canvas, deferred, div, outline, point, prelude::FluentBuilder, px, relative,
+    rgb, size, uniform_list,
 };
 use mftree::{
     Method,
@@ -96,6 +96,7 @@ impl Render for Mftree {
             )
             .child(self.title_bar(window))
             .child(self.toolbar(cx))
+            .children(self.filter_bar.then(|| self.filter_row(window, cx)))
             .child(self.tabs(window, cx))
             .child(
                 div()
@@ -223,6 +224,16 @@ impl Mftree {
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.restart_as_admin(cx))),
                 )
             })
+            .child(
+                button("filter", if self.is_filtered() { "Filtered" } else { "Filter" })
+                    .when(self.is_filtered(), |d| d.border_color(rgb(ACCENT)).text_color(rgb(ACCENT)))
+                    .when(self.filter_bar, |d| d.bg(rgb(SELECTED)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.filter_bar = !this.filter_bar;
+                        window.focus(if this.filter_bar { &this.include.focus } else { &this.focus }, cx);
+                        cx.notify();
+                    })),
+            )
             .when(self.scan.is_some(), |d| {
                 d.child(button("export", "Export CSV").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.export(0, cx))))
             })
@@ -256,11 +267,10 @@ impl Mftree {
                 .hover(|s| s.text_color(rgb(TEXT)))
                 .child(name)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.tab = tab;
+                    this.show_tab(tab);
                     cx.notify();
                 }))
         };
-        let typing = self.filter_focus.is_focused(window);
         div()
             .flex()
             .flex_none()
@@ -271,42 +281,106 @@ impl Mftree {
             .child(tab("tab-tree", "Tree View", Tab::Tree))
             .child(tab("tab-files", "File View", Tab::Files))
             .child(div().flex_1())
-            .when(self.tab == Tab::Files, |d| {
-                d.child(
-                    div()
-                        .id("filter")
-                        .track_focus(&self.filter_focus)
-                        .on_key_down(cx.listener(Self::filter_key))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            window.focus(&this.filter_focus, cx);
-                            cx.notify();
-                        }))
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .my(px(3.0))
-                        .mr_2()
-                        .px_2()
-                        .w(px(260.0))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(if typing { ACCENT } else { BORDER }))
-                        .bg(rgb(EDITOR))
-                        .cursor(CursorStyle::IBeam)
-                        .child(icon("\u{e721}", FAINT))
-                        .child(if self.filter.is_empty() && !typing {
-                            div().text_color(rgb(FAINT)).child("Filter by name (Ctrl+F)")
+            .child(
+                self.text_input(Field::Search, "Search files and folders (Ctrl+F)", window, cx).my(px(3.0)).mr_2().w(px(330.0)),
+            )
+    }
+
+    /// A one-line text box. The caret sits at the end; there is no cursor movement.
+    fn text_input(&self, field: Field, hint: &'static str, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let input = match field {
+            Field::Search => &self.search,
+            Field::Include => &self.include,
+            Field::Exclude => &self.exclude,
+        };
+        let typing = input.focus.is_focused(window);
+        let wrong = self.filter_error.as_ref().is_some_and(|e| e.0 == field);
+        div()
+            .id(("input", field as usize))
+            .track_focus(&input.focus)
+            .on_key_down(cx.listener(move |this, e, window, cx| this.input_key(field, e, window, cx)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                let focus = this.input(field).focus.clone();
+                window.focus(&focus, cx);
+                cx.notify();
+            }))
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .h(px(26.0))
+            .px_2()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(match (wrong, typing) {
+                (true, _) => RED,
+                (_, true) => ACCENT,
+                _ => BORDER,
+            }))
+            .bg(rgb(EDITOR))
+            .cursor(CursorStyle::IBeam)
+            .when(field == Field::Search, |d| d.child(icon("\u{e721}", FAINT)))
+            .child(if input.text.is_empty() && !typing {
+                div().min_w_0().truncate().text_color(rgb(FAINT)).child(hint)
+            } else {
+                // Long text shows its end, where the typing happens.
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .items_center()
+                    .child(input.text.clone())
+                    .when(typing, |d| d.child(div().flex_none().w(px(1.0)).h(px(16.0)).bg(rgb(ACCENT))))
+            })
+            .when(!input.text.is_empty(), |d| {
+                d.child(icon("\u{e711}", MUTED).id(("clear", field as usize)).cursor(CursorStyle::PointingHand).on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.input(field).text.clear();
+                        if field == Field::Search {
+                            this.show_tab(Tab::Tree);
+                            this.find_files(cx);
                         } else {
-                            // The caret sits at the end; there is no cursor movement.
-                            div()
-                                .flex()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(self.filter.clone())
-                                .when(typing, |d| d.child(div().flex_none().w(px(1.0)).h(px(16.0)).bg(rgb(ACCENT))))
-                        }),
-                )
+                            this.apply_filter(cx);
+                        }
+                        cx.notify();
+                    }),
+                ))
+            })
+    }
+
+    fn filter_row(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let label = |t: &'static str| div().flex_none().text_color(rgb(MUTED)).child(t);
+        let problem = self.filter_error.as_ref().filter(|e| e.0 != Field::Search);
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .bg(rgb(PANEL))
+            .border_b_1()
+            .border_color(rgb(BORDER_SOFT))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(label("Include"))
+                    .child(self.text_input(Field::Include, "for example *.mp4|*.mkv >100m", window, cx).flex_1().min_w_0())
+                    .child(label("Exclude"))
+                    .child(self.text_input(Field::Exclude, "for example node_modules|.git", window, cx).flex_1().min_w_0())
+                    .child(button("apply", "Apply").border_color(rgb(ACCENT)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.apply_filter(cx);
+                    }))),
+            )
+            .child(match problem {
+                Some((_, e)) => div().text_size(px(12.0)).text_color(rgb(RED)).child(e.clone()),
+                None => div().text_size(px(12.0)).text_color(rgb(FAINT)).truncate().child(
+                    "space = and   | = or   ! = not   \"exact text\"   \\folder\\   /regex/   >100m   a>1g   >2026/01/31   <today-30   =folder   =file",
+                ),
             })
     }
 
@@ -399,13 +473,11 @@ impl Mftree {
             .h(px(ROW))
             .w_full()
             .pr(px(12.0))
-            .map(|d| if self.selected == Some(node) { d.bg(rgb(SELECTED)) } else { d.hover(|s| s.bg(rgb(HOVER))) })
+            .map(|d| if self.marked.contains(&node) { d.bg(rgb(SELECTED)) } else { d.hover(|s| s.bg(rgb(HOVER))) })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    this.selected = Some(node);
-                    this.menu = Some((e.position, node));
-                    cx.notify();
+                    this.open_menu(node, e, cx);
                 }),
             )
     }
@@ -443,7 +515,7 @@ impl Mftree {
                     self.row(i, node, cx)
                         .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                             window.focus(&this.focus, cx);
-                            this.selected = Some(node);
+                            this.click_row(node, e.modifiers());
                             if e.click_count() == 2 {
                                 this.toggle(node)
                             }
@@ -475,7 +547,7 @@ impl Mftree {
                                             if e.click_count() % 2 == 1 || !arrow.is_empty() {
                                                 this.toggle(node)
                                             }
-                                            this.selected = Some(node);
+                                            this.select(node);
                                             cx.notify();
                                         })),
                                 )
@@ -516,10 +588,11 @@ impl Mftree {
             uniform_list("files", self.files.len(), cx.processor(|this, range: Range<usize>, _, cx| this.file_rows(range, cx)))
                 .track_scroll(&self.file_scroll)
                 .size_full();
-        let title = match (self.filter.is_empty(), self.files.len()) {
+        let title = match (self.search.text.trim().is_empty(), self.files.len()) {
             (true, n) => format!("{} largest files", count(n as u64)),
             (false, super::MAX_FILES) => format!("{} largest matches", count(super::MAX_FILES as u64)),
-            (false, n) => format!("{} matching files", count(n as u64)),
+            (false, 0) => "Nothing matches".into(),
+            (false, n) => format!("{} matches", count(n as u64)),
         };
         let head = |w: f32, t: &'static str| div().flex_none().w(px(w)).px_2().text_align(TextAlign::Right).child(t);
         div()
@@ -555,10 +628,10 @@ impl Mftree {
                 let folder = tree.parent(node).map(|p| tree.path(p)).unwrap_or_default();
                 Some(
                     self.row(i, node, cx)
-                        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                            this.selected = Some(node);
+                        .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.click_row(node, e.modifiers());
                             if e.click_count() == 2 {
-                                this.tab = Tab::Tree;
                                 this.reveal(node);
                             }
                             cx.notify();
@@ -663,85 +736,86 @@ impl Mftree {
     }
 
     fn map_view(&self, cx: &mut Context<Self>) -> Div {
-        let base = div().relative().flex_none().h(self.map_height).bg(rgb(EDITOR));
+        let base = div().relative().flex_none().h(self.map_height).bg(rgb(PANEL));
         let Some(tree) = self.tree().cloned() else { return base };
-        let (this, selected, hovered, only) = (cx.entity(), self.selected, self.hovered, self.type_filter);
-        let origin = std::rc::Rc::new(std::cell::Cell::new(point(px(0.0), px(0.0))));
+        let (this, hovered) = (cx.entity(), self.hovered);
+        let marked: Vec<Node> = if self.marked.len() <= 200 { self.marked.iter().copied().collect() } else { vec![] };
+        // Where the map was drawn, and device pixels per point.
+        let place = std::rc::Rc::new(std::cell::Cell::new((point(px(0.0), px(0.0)), 1.0f32)));
         let at = {
-            let origin = origin.clone();
+            let place = place.clone();
             move |this: &Mftree, p: gpui::Point<gpui::Pixels>| {
-                let p = p - origin.get();
-                let (x, y) = (f32::from(p.x), f32::from(p.y));
-                this.map.cells.iter().find(|c| c.rect.contains(x, y)).map(|c| c.node)
+                let (origin, scale) = place.get();
+                let p = p - origin;
+                this.map.layout.at(f32::from(p.x) * scale, f32::from(p.y) * scale)
             }
         };
         let (at_move, at_menu) = (at.clone(), at.clone());
         let paint = canvas(
-            move |bounds, _, cx| {
-                origin.set(bounds.origin);
-                this.update(cx, |this, _| this.map_cells(bounds.size.width.into(), bounds.size.height.into()))
+            move |bounds, window, cx| {
+                let scale = window.scale_factor();
+                place.set((bounds.origin, scale));
+                let device = |p: gpui::Pixels| (f32::from(p) * scale).round().max(1.0) as u32;
+                this.update(cx, |this, _| this.draw_map(device(bounds.size.width), device(bounds.size.height), scale, window))
             },
-            move |bounds, cells, window, cx| {
+            move |bounds, map, window, cx| {
+                let scale = window.scale_factor();
+                let Some(image) = map.image else { return };
+                _ = window.paint_image(bounds, bounds, Default::default(), image, 0, false);
                 let spot = |r: mftree::treemap::Rect| gpui::Bounds {
-                    origin: bounds.origin + point(px(r.x), px(r.y)),
-                    size: size(px(r.w), px(r.h)),
+                    origin: bounds.origin + point(px(r.x / scale), px(r.y / scale)),
+                    size: size(px(r.w / scale), px(r.h / scale)),
                 };
-                let mut marks = vec![];
-                window.paint_layer(|window| {
-                    for c in cells.iter() {
-                        let ext = tree.ext(c.node);
-                        let color = if tree.is_dir(c.node) { rgb(BORDER) } else { type_color(ext) };
-                        let dim = only.is_some() && only != ext;
-                        let (light, dark) = if dim { (0.84, 0.88) } else { (0.08, 0.42) };
-                        let mut b = spot(c.rect);
-                        // Leave a hairline between blocks big enough to spare it.
-                        if c.rect.w > 4.0 {
-                            b.size.width -= px(1.0)
+                let mut font = window.text_style().font();
+                font.family = "Segoe UI".into();
+                let shape = |text: String, color: u32, window: &Window| {
+                    let text: SharedString = text.replace(['\n', '\r'], " ").into();
+                    let run = TextRun {
+                        len: text.len(),
+                        font: font.clone(),
+                        color: rgb(color).into(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    window.text_system().shape_line(text, px(10.5), &[run], None)
+                };
+                let label = |r: mftree::treemap::Rect, node: Node, color: u32, window: &mut Window, cx: &mut gpui::App| {
+                    let (name, end) = (tree.name(node), if tree.is_dir(node) { "\\" } else { "" });
+                    let amount = bytes(tree.alloc(node));
+                    let room = r.w / scale - 8.0;
+                    let mut line = shape(format!("{name}{end} ({amount})"), color, window);
+                    let width = f32::from(line.width);
+                    if width > room {
+                        // Shorten the name, keeping the size.
+                        let letters = name.chars().count();
+                        let over = ((width - room) / (width / (letters + amount.len() + 3) as f32)).ceil() as usize + 2;
+                        if over >= letters {
+                            return;
                         }
-                        if c.rect.h > 4.0 {
-                            b.size.height -= px(1.0)
-                        }
-                        let shine = linear_gradient(
-                            135.0,
-                            linear_color_stop(mix(color, EDITOR, light), 0.0),
-                            linear_color_stop(mix(color, EDITOR, dark), 1.0),
-                        );
-                        window.paint_quad(fill(b, shine));
-                        if Some(c.node) == selected || Some(c.node) == hovered {
-                            marks.push((b, Some(c.node) == selected))
-                        }
+                        let short: String = name.chars().take(letters - over).collect();
+                        line = shape(format!("{short}… ({amount})"), color, window);
                     }
-                });
-                window.paint_layer(|window| {
-                    let mut font = window.text_style().font();
-                    font.family = "Segoe UI".into();
-                    for c in cells.iter().filter(|c| c.rect.w > 70.0 && c.rect.h > 20.0) {
-                        let text: SharedString = tree.name(c.node).replace(['\n', '\r'], " ").into();
-                        let run = TextRun {
-                            len: text.len(),
-                            font: font.clone(),
-                            color: rgb(0x14161a).into(),
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        };
-                        let line = window.text_system().shape_line(text, px(11.0), &[run], None);
-                        if line.width > px(c.rect.w - 10.0) {
-                            continue;
-                        }
-                        _ = line.paint(
-                            spot(c.rect).origin + point(px(5.0), px(3.0)),
-                            px(14.0),
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        );
+                    let origin = spot(r).origin + point(px(4.0), px(0.0));
+                    _ = line.paint(origin, px(mftree::treemap::LABEL_H + 1.0), TextAlign::Left, None, window, cx);
+                };
+                for (r, node) in &map.layout.boxes {
+                    label(*r, *node, TEXT, window, cx);
+                }
+                for c in map.layout.cells.iter().filter(|c| c.rect.w >= 80.0 * scale && c.rect.h > 16.0 * scale) {
+                    label(c.rect, c.node, 0xffffff, window, cx);
+                }
+                let find = |n: Node| {
+                    let cell = map.layout.cells.iter().find(|c| c.node == n).map(|c| c.rect);
+                    cell.or_else(|| map.layout.boxes.iter().find(|b| b.1 == n).map(|b| b.0))
+                };
+                for (n, color) in
+                    hovered.iter().map(|n| (*n, TEXT)).chain(marked.iter().filter(|n| **n != 0).map(|n| (*n, 0xffffff)))
+                {
+                    if let Some(r) = find(n) {
+                        window.paint_quad(outline(spot(r), rgb(color), gpui::BorderStyle::Solid));
                     }
-                    for (b, selected) in marks {
-                        window.paint_quad(outline(b, rgb(if selected { 0xffffff } else { TEXT }), gpui::BorderStyle::Solid));
-                    }
-                });
+                }
             },
         )
         .size_full();
@@ -765,29 +839,40 @@ impl Mftree {
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     let Some(node) = at(this, e.position()) else { return };
                     window.focus(&this.focus, cx);
-                    this.tab = Tab::Tree;
                     this.reveal(node);
                     cx.notify();
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                        let Some(node) = at_menu(this, e.position) else { return };
-                        this.selected = Some(node);
-                        this.menu = Some((e.position, node));
-                        cx.notify();
+                        if let Some(node) = at_menu(this, e.position) {
+                            this.open_menu(node, e, cx);
+                        }
                     }),
                 )
                 .child(paint),
         )
         .when(self.map_root != 0, |d| {
-            d.child(div().absolute().top_2().right_2().child(button("map-out", "Show whole drive").occlude().on_click(
+            d.child(div().absolute().bottom_2().right_2().child(button("map-out", "Show whole drive").occlude().on_click(
                 cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.map_root = 0;
                     cx.notify();
                 }),
             )))
         })
+    }
+
+    /// Right-click shows our menu; with Shift, the one from Windows.
+    fn open_menu(&mut self, node: Node, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        if !self.marked.contains(&node) {
+            self.select(node);
+        }
+        if e.modifiers.shift {
+            self.system_menu(node, cx);
+        } else {
+            self.menu = Some((e.position, node));
+        }
+        cx.notify();
     }
 
     fn status_bar(&self) -> Div {
@@ -820,25 +905,38 @@ impl Mftree {
         }
         let Some(s) = &self.scan else { return bar.child("Ready") };
         let t = &s.tree;
-        let left = match self.hovered.or(self.selected) {
+        let left = match self.hovered.or(self.selected.filter(|_| self.marked.len() == 1)) {
             Some(n) => format!("{}   {}", t.path(n), bytes(t.size(n))),
+            None if self.marked.len() > 1 => format!("{} items selected", count(self.marked.len() as u64)),
             None => String::new(),
         };
         let how = match s.method {
             Method::Mft => "MFT",
             Method::Walk => "folder scan",
         };
-        bar.child(div().flex_1().min_w_0().truncate().text_color(rgb(TEXT)).child(left))
-            .children(self.note.as_ref().map(|(text, bad)| {
+        let fact = |name: &'static str, value: String| {
+            div().flex().flex_none().gap_1().child(format!("{name}:")).child(div().text_color(rgb(TEXT)).child(value))
+        };
+        bar.children(self.selection.map(|s| {
+            div()
+                .flex()
+                .flex_none()
+                .gap_3()
+                .child(fact("Selected Files", count(s.files)))
+                .child(fact("Total Size", bytes(s.size)))
+                .child(fact("Allocated", bytes(s.alloc)))
+        }))
+        .child(div().flex_1().min_w_0().truncate().child(left))
+        .children(
+            self.note.as_ref().map(|(text, bad)| {
                 div().min_w_0().truncate().text_color(rgb(if *bad { RED } else { GREEN })).child(text.clone())
-            }))
-            .when(s.method == Method::Walk && t.skipped > 0, |d| {
-                d.child(
-                    div().flex_none().text_color(rgb(YELLOW)).child(format!("{} folders not readable", count(t.skipped as u64))),
-                )
-            })
-            .child(div().flex_none().child(format!("{} files, {} folders", count(t.files(0) as u64), count(t.folders(0) as u64))))
-            .child(div().flex_none().child(format!("{:.2} s ({how})", s.took.as_secs_f32())))
+            }),
+        )
+        .when(s.method == Method::Walk && t.skipped > 0, |d| {
+            d.child(div().flex_none().text_color(rgb(YELLOW)).child(format!("{} folders not readable", count(t.skipped as u64))))
+        })
+        .child(div().flex_none().child(format!("{} files, {} folders", count(t.files(0) as u64), count(t.folders(0) as u64))))
+        .child(div().flex_none().child(format!("{:.2} s ({how})", s.took.as_secs_f32())))
     }
 
     fn popup(&self) -> Div {
@@ -905,6 +1003,7 @@ impl Mftree {
             .w(px(200.0))
             .child(item("explorer", "Show in Explorer", |t, n, _| t.show_in_explorer(n)))
             .child(item("copy", "Copy path", |t, n, cx| t.copy_path(n, cx)))
+            .child(item("system", "Windows menu…", |t, n, cx| t.system_menu(n, cx)))
             .child(item("csv", "Export to CSV", |t, n, cx| t.export(n, cx)))
             .child(item("zoom", "Focus treemap here", |t, n, _| t.zoom_map(n)))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
