@@ -112,6 +112,35 @@ impl Tree {
         t
     }
 
+    /// A copy of just the marked nodes. The parent of every marked node must be marked too.
+    pub(crate) fn subset(&self, keep: &[bool]) -> Tree {
+        let kept: Vec<usize> = (0..self.len()).filter(|i| *i == 0 || keep[*i]).collect();
+        let mut new_id = vec![0; self.len()];
+        for (new, old) in kept.iter().enumerate() {
+            new_id[*old] = new as Node;
+        }
+        // Folder totals are summed again from what is left.
+        let own = |v: &[u64]| kept.iter().map(|i| if self.dir[*i] { 0 } else { v[*i] }).collect::<Vec<_>>();
+        let mut t = Tree {
+            parent: kept.iter().map(|i| new_id[self.parent[*i] as usize]).collect(),
+            size: own(&self.size),
+            alloc: own(&self.alloc),
+            mtime: kept.iter().map(|i| self.mtime[*i]).collect(),
+            dir: kept.iter().map(|i| self.dir[*i]).collect(),
+            skipped: self.skipped,
+            ..Default::default()
+        };
+        for i in kept {
+            let name = self.name(i as Node);
+            t.name.push((t.names.len() as u32, name.len() as u16));
+            t.names.push_str(name);
+        }
+        t.sum_up();
+        t.link_children();
+        t.classify();
+        t
+    }
+
     /// Adds sizes and counts into parents, leaves first.
     fn sum_up(&mut self) {
         let n = self.parent.len();
@@ -271,17 +300,6 @@ impl Tree {
             s.push('\\')
         }
         s
-    }
-
-    /// The `max` largest files whose name contains `filter` (case-insensitive for ASCII).
-    pub fn largest_files(&self, filter: &str, max: usize) -> Vec<Node> {
-        let filter = filter.to_ascii_lowercase();
-        let hit = |n: &Node| {
-            !self.is_dir(*n)
-                && (filter.is_empty()
-                    || self.name(*n).as_bytes().windows(filter.len()).any(|w| w.eq_ignore_ascii_case(filter.as_bytes())))
-        };
-        self.largest(max, |n| self.size(n), |n| hit(&n))
     }
 
     /// The `max` nodes accepted by `keep` with the largest `key`, in order.

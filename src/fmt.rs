@@ -48,6 +48,14 @@ pub fn date(filetime: u64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", secs / 3600, secs / 60 % 60)
 }
 
+/// Days from 1601-01-01, where FILETIME starts.
+pub fn day_number(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - (m <= 2) as i64;
+    let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 584_694
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,5 +72,9 @@ mod tests {
         assert_eq!(date(1), "1601-01-01 00:00");
         assert_eq!(date(116_444_736_000_000_000), "1970-01-01 00:00");
         assert_eq!(date(125_963_423_400_000_000), "2000-02-29 23:59");
+        for (y, m, d) in [(1601, 1, 1), (2000, 2, 29), (2026, 12, 27)] {
+            let ticks = day_number(y, m, d) as u64 * 864_000_000_000;
+            assert_eq!(date(ticks + 1), format!("{y:04}-{m:02}-{d:02} 00:00"));
+        }
     }
 }

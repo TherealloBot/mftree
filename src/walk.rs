@@ -150,6 +150,7 @@ fn entries(buf: &[u8], dir: &Arc<Handle>, parent: u32, ids: &AtomicU32, out: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::filter::Filter;
 
     #[test]
     fn walks_a_real_folder() {
@@ -161,10 +162,10 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         let t = t.unwrap();
         assert_eq!((t.size(0), t.files(0), t.folders(0)), (5002, 2, 2));
-        let x = t.largest_files("X.B", 10);
+        let x = t.search(&Filter::new("X.B").unwrap(), 10);
         assert_eq!(x.len(), 1);
         assert!(t.path(x[0]).ends_with(r"\a\b\x.bin"));
-        assert_eq!(t.largest_files("ünï", 10).len(), 1);
+        assert_eq!(t.search(&Filter::new("ünï").unwrap(), 10).len(), 1);
     }
 
     #[test]

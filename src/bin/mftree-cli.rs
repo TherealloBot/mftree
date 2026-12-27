@@ -1,6 +1,8 @@
 //! Command line for scripts and AI agents: JSON out, no prompts unless asked, never changes scanned files.
 use mftree::{
-    Method, Progress, absolute, elevate, export, fmt, scan,
+    Method, Progress, absolute, elevate, export,
+    filter::{self, Filter},
+    fmt, scan,
     tree::{Node, Tree},
     win,
 };
@@ -27,13 +29,23 @@ OPTIONS
   --top N          items per list (summary 15, tree 10 per folder, files 50)
   --depth N        levels below <path> (tree 2, export unlimited)
   --min-size SIZE  skip items using less disk space, e.g. 500MB, 1.5GB
-  --name TEXT      only names containing TEXT (files, export)
+  --filter TEXT    only what matches (see FILTERS)
+  --exclude TEXT   leave out what matches, including everything in matching folders
   --ext EXT        only this file extension, e.g. log (files, export)
   --only KIND      files or folders (export)
   --out FILE       write CSV to FILE instead of stdout (export)
   --force          let --out replace an existing file
   --elevate        ask for admin rights with a UAC prompt. A person must click Yes.
                    Fast MFT scan of whole NTFS drives; if declined, continues without.
+
+FILTERS
+  report 2024         names containing both words      *.mp4|*.mkv   either pattern
+  !temp               names without "temp"             "two words"   text with a space
+  \Users\             a \ matches the full path       /^img\d+/    regular expression
+  >100m  <=2g  a>1g   size, or allocated size          =folder =file
+  >2026/01/31  <today-365  >now-2h                     modified date or time
+  namelen>100  pathlen>250                             length in characters
+  Quote the whole filter in your shell. summary and tree filter first, then add up.
 
 OUTPUT
   One line of JSON on stdout (CSV for export). Errors are JSON on stderr with a "hint".
@@ -46,7 +58,8 @@ EXIT CODES
 EXAMPLES
   mftree-cli summary C: --elevate
   mftree-cli tree C:\Users --depth 3 --min-size 1GB
-  mftree-cli files D: --ext iso --top 20
+  mftree-cli files D: --filter "*.iso|*.vhdx >1g" --top 20
+  mftree-cli summary C:\Users --exclude "node_modules|.git"
   mftree-cli export D: --only files --min-size 100MB --out big.csv
 "#;
 
@@ -71,7 +84,8 @@ struct Opts {
     top: Option<usize>,
     depth: Option<u32>,
     min: u64,
-    name: Option<String>,
+    filter: Option<String>,
+    exclude: Option<String>,
     ext: Option<String>,
     only: Option<String>,
     out: Option<String>,
@@ -81,18 +95,9 @@ struct Opts {
     pipe: Option<String>,
 }
 
-fn parse_size(s: &str) -> Option<u64> {
-    let s = s.trim().to_ascii_lowercase();
-    let split = s.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(s.len());
-    let shift = match s[split..].trim() {
-        "" | "b" => 0,
-        "k" | "kb" | "kib" => 10,
-        "m" | "mb" | "mib" => 20,
-        "g" | "gb" | "gib" => 30,
-        "t" | "tb" | "tib" => 40,
-        _ => return None,
-    };
-    s[..split].parse::<f64>().ok().map(|n| (n * (1u64 << shift) as f64) as u64)
+fn checked(text: String) -> Result<String, Fail> {
+    Filter::new(&text).map_err(|e| usage(e, "run mftree-cli --help and read FILTERS"))?;
+    Ok(text)
 }
 
 fn parse(args: &[String]) -> Result<Opts, Fail> {
@@ -113,9 +118,10 @@ fn parse(args: &[String]) -> Result<Opts, Fail> {
             "depth" => o.depth = Some(number(value()?)?),
             "min-size" => {
                 let v = value()?;
-                o.min = parse_size(&v).ok_or_else(|| usage(format!("bad size {v}"), "use a form like 500MB or 1.5GB"))?;
+                o.min = filter::size(&v).ok_or_else(|| usage(format!("bad size {v}"), "use a form like 500MB or 1.5GB"))?;
             }
-            "name" => o.name = Some(value()?),
+            "filter" => o.filter = Some(checked(value()?)?),
+            "exclude" => o.exclude = Some(checked(value()?)?),
             "ext" => o.ext = Some(value()?.trim_start_matches(['*', '.']).to_ascii_lowercase()),
             "only" => {
                 let v = value()?;
@@ -140,16 +146,17 @@ fn parse(args: &[String]) -> Result<Opts, Fail> {
     // Say so instead of ignoring an option, or the caller would trust unfiltered results.
     let allowed: &[&str] = match o.command.as_str() {
         "drives" => &[],
-        "summary" => &["top", "min-size"],
-        "tree" => &["top", "depth", "min-size"],
-        "files" => &["top", "min-size", "name", "ext"],
-        _ => &["depth", "min-size", "name", "ext", "only", "out", "force"],
+        "summary" => &["top", "min-size", "filter", "exclude"],
+        "tree" => &["top", "depth", "min-size", "filter", "exclude"],
+        "files" => &["top", "min-size", "filter", "exclude", "ext"],
+        _ => &["depth", "min-size", "filter", "exclude", "ext", "only", "out", "force"],
     };
     let used = [
         ("top", o.top.is_some()),
         ("depth", o.depth.is_some()),
         ("min-size", o.min > 0),
-        ("name", o.name.is_some()),
+        ("filter", o.filter.is_some()),
+        ("exclude", o.exclude.is_some()),
         ("ext", o.ext.is_some()),
         ("only", o.only.is_some()),
         ("out", o.out.is_some()),
@@ -174,17 +181,22 @@ enum Output {
     Csv(Box<Tree>),
 }
 
+/// Already checked while reading the arguments.
+fn parsed(text: &Option<String>) -> Filter {
+    Filter::new(text.as_deref().unwrap_or_default()).unwrap_or_default()
+}
+
 struct Matcher<'a> {
     tree: &'a Tree,
     opts: &'a Opts,
     ext: Option<Option<u32>>,
-    name: String,
+    filter: Filter,
 }
 
 impl<'a> Matcher<'a> {
     fn new(tree: &'a Tree, opts: &'a Opts) -> Self {
         let ext = opts.ext.as_ref().map(|e| tree.ext_stats().iter().position(|s| s.name == *e).map(|i| i as u32));
-        Self { tree, opts, ext, name: opts.name.as_deref().unwrap_or_default().to_lowercase() }
+        Self { tree, opts, ext, filter: parsed(&opts.filter) }
     }
 
     fn matches(&self, n: Node) -> bool {
@@ -192,7 +204,8 @@ impl<'a> Matcher<'a> {
         t.alloc(n) >= self.opts.min
             && self.ext.is_none_or(|e| e.is_some() && t.ext(n) == e)
             && self.opts.only.as_ref().is_none_or(|k| t.is_dir(n) == (k == "folders"))
-            && (self.name.is_empty() || t.name(n).to_lowercase().contains(&self.name))
+            && (!t.is_dir(n) || self.filter.is_empty() || self.filter.wants_folders())
+            && self.filter.matches(t, n)
     }
 }
 
@@ -245,8 +258,14 @@ fn execute(o: &Opts, declined: bool) -> Result<Output, Fail> {
         ));
     }
     let start = Instant::now();
-    let (t, method) = scan(&o.path, &Progress::default())
+    let (mut t, method) = scan(&o.path, &Progress::default())
         .map_err(|e| failed(format!("could not scan {}: {e}", o.path), "check that the path is an existing folder or drive"))?;
+    // Lists show just the matches; totals and trees need the folders around them too.
+    let whole = matches!(o.command.as_str(), "summary" | "tree");
+    if o.exclude.is_some() || (whole && o.filter.is_some()) {
+        let include = if whole { parsed(&o.filter) } else { Filter::default() };
+        t = t.filtered(&include, &parsed(&o.exclude));
+    }
     if o.command == "export" {
         return Ok(Output::Csv(Box::new(t)));
     }
@@ -265,7 +284,10 @@ fn execute(o: &Opts, declined: bool) -> Result<Output, Fail> {
     if method == Method::Walk {
         warnings.push("Files with several hard links are counted once per link in allocated.".into());
     }
-    let m = Matcher::new(&t, o);
+    let mut m = Matcher::new(&t, o);
+    if whole {
+        m.filter = Filter::default(); // done above
+    }
     let top = |n| o.top.unwrap_or(n);
     let files =
         |n| t.largest(n, |n| t.alloc(n), |n| !t.is_dir(n) && m.matches(n)).into_iter().map(|n| item(&t, n)).collect::<Vec<_>>();
@@ -370,7 +392,8 @@ fn elevated_args(o: &Opts) -> Vec<String> {
     add("top", o.top.map(|v| v.to_string()));
     add("depth", o.depth.map(|v| v.to_string()));
     add("min-size", (o.min > 0).then(|| o.min.to_string()));
-    add("name", o.name.clone());
+    add("filter", o.filter.clone());
+    add("exclude", o.exclude.clone());
     add("ext", o.ext.clone());
     add("only", o.only.clone());
     a
@@ -447,14 +470,6 @@ mod tests {
     }
 
     #[test]
-    fn sizes() {
-        assert_eq!(parse_size("500MB"), Some(500 << 20));
-        assert_eq!(parse_size("1.5g"), Some(3 << 29));
-        assert_eq!(parse_size("42"), Some(42));
-        assert_eq!((parse_size("big"), parse_size("5 parsecs")), (None, None));
-    }
-
-    #[test]
     fn arguments() {
         let o = opts(r"files C:\ --ext=.LOG --top 5 --min-size 1KB").ok().unwrap();
         assert_eq!((o.path.as_str(), o.ext.as_deref(), o.top, o.min), ("C:", Some("log"), Some(5), 1024));
@@ -465,6 +480,7 @@ mod tests {
             "files C: --top x",
             "files C: --nope",
             "tree C: --ext log",
+            "files C: --filter >banana",
             "export C: --only x",
         ] {
             assert_eq!(opts(bad).err().map(|f| f.code), Some(2), "{bad}");
@@ -473,9 +489,9 @@ mod tests {
 
     #[test]
     fn elevated_copy_gets_the_same_query_but_no_file() {
-        let o = opts("export C: --depth 3 --name a --only files --out x.csv --force --elevate").ok().unwrap();
+        let o = opts("export C: --depth 3 --filter a|b --exclude c --only files --out x.csv --force --elevate").ok().unwrap();
         let again = parse(&elevated_args(&o)).ok().unwrap();
-        assert_eq!((again.path, again.depth, again.name, again.only), (o.path, o.depth, o.name, o.only));
+        assert_eq!((again.path, again.depth, again.filter, again.exclude), (o.path, o.depth, o.filter, o.exclude));
         assert!(again.out.is_none() && !again.force && !again.elevate);
     }
 }

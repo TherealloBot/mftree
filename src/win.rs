@@ -58,6 +58,7 @@ unsafe extern "system" {
     fn VirtualFree(addr: *mut u8, len: usize, kind: u32) -> i32;
     fn FileTimeToLocalFileTime(utc: *const u64, local: *mut u64) -> i32;
     fn GetLogicalDrives() -> u32;
+    fn GetSystemTimeAsFileTime(out: *mut u64);
     fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
     fn GetVolumeInformationW(
         root: *const u16,
@@ -293,6 +294,13 @@ pub fn join_args(args: &[String]) -> String {
         out.push('"');
     }
     out
+}
+
+/// The current time as a UTC FILETIME.
+pub fn now() -> u64 {
+    let mut t = 0;
+    unsafe { GetSystemTimeAsFileTime(&mut t) };
+    t
 }
 
 /// Converts a UTC FILETIME to local time.
