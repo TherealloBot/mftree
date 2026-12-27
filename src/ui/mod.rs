@@ -471,9 +471,14 @@ impl Mftree {
 
     fn restart_as_admin(&mut self, cx: &mut Context<Self>) {
         let drive = self.drives.get(self.drive).map(|d| format!("{}:", d.letter));
-        if restart_as_admin(drive.as_deref()) {
-            cx.quit()
-        }
+        // Off the UI thread: the prompt can stay open for minutes.
+        let answer = cx.background_executor().spawn(async move { restart_as_admin(drive.as_deref()) });
+        cx.spawn(async move |_, cx| {
+            if answer.await {
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     }
 
     /// Asks where to save, then writes `node` and everything below it as CSV.
