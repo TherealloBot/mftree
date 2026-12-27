@@ -14,7 +14,12 @@ fn bench(path: &str) {
             let r = t.root();
             println!(
                 "{path} {method:?} {} ms: size={} alloc={} files={} folders={} skipped={}",
-                start.elapsed().as_millis(), t.size(r), t.alloc(r), t.files(r), t.folders(r), t.skipped
+                start.elapsed().as_millis(),
+                t.size(r),
+                t.alloc(r),
+                t.files(r),
+                t.folders(r),
+                t.skipped
             );
         }
         Err(e) => eprintln!("{path}: {e}"),

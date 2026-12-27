@@ -1,14 +1,14 @@
 //! Folder-by-folder scan, for when the MFT is out of reach: no admin rights, a non-NTFS drive or a single folder.
 use crate::{
+    Progress,
     tree::{Link, Raw, Tree},
     win::Handle,
-    Progress,
 };
 use std::{
     io,
     sync::{
-        atomic::{AtomicU32, Ordering::Relaxed},
         Arc, Condvar, Mutex,
+        atomic::{AtomicU32, Ordering::Relaxed},
     },
 };
 
@@ -58,7 +58,9 @@ pub fn scan(path: &str, progress: &Progress) -> io::Result<Tree> {
         let workers: Vec<_> = (0..threads).map(|_| s.spawn(|| work(&queue, &wake, &ids, progress))).collect();
         workers.into_iter().map(|w| w.join().expect("scan thread panicked")).collect()
     });
-    if progress.cancelled() { return Err(io::ErrorKind::Interrupted.into()) }
+    if progress.cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
 
     let n = ids.into_inner() as usize;
     let (mut size, mut alloc, mut mtime, mut flags) = (vec![0; n], vec![0; n], vec![0; n], vec![0; n]);
@@ -103,7 +105,9 @@ fn work(queue: &Mutex<Queue>, wake: &Condvar, ids: &AtomicU32, progress: &Progre
         match Handle::dir(job.parent.as_deref(), &job.name) {
             Some(h) => {
                 let h = Arc::new(h);
-                while h.list(&mut buf) { entries(&buf, &h, job.id, ids, &mut out, &mut found) }
+                while h.list(&mut buf) {
+                    entries(&buf, &h, job.id, ids, &mut out, &mut found)
+                }
             }
             None => out.failed += 1,
         }
@@ -123,7 +127,7 @@ fn entries(buf: &[u8], dir: &Arc<Handle>, parent: u32, ids: &AtomicU32, out: &mu
     loop {
         let e = &buf[p..];
         let attrs = u32a(e, 56);
-        let name = e[68..68 + u32a(e, 60) as usize].chunks_exact(2).map(|u| u16::from_le_bytes([u[0], u[1]]));
+        let name = e[68..68 + u32a(e, 60) as usize].as_chunks().0.iter().map(|u| u16::from_le_bytes(*u));
         let is_dots = matches!(name.len(), 1 | 2) && name.clone().all(|c| c == b'.' as u16);
         if !is_dots {
             let (id, at) = (ids.fetch_add(1, Relaxed), out.names.len());
@@ -132,7 +136,9 @@ fn entries(buf: &[u8], dir: &Arc<Handle>, parent: u32, ids: &AtomicU32, out: &mu
             let is_dir = attrs & 0x10 != 0;
             out.entries.push(Entry { size: u64a(e, 40), alloc: u64a(e, 48), mtime: u64a(e, 24), dir: is_dir });
             // Junctions and symlinks point elsewhere; following them would count things twice.
-            if is_dir && attrs & 0x400 == 0 { found.push(Job { parent: Some(dir.clone()), name: name.collect(), id }) }
+            if is_dir && attrs & 0x400 == 0 {
+                found.push(Job { parent: Some(dir.clone()), name: name.collect(), id })
+            }
         }
         match u32a(e, 0) as usize {
             0 => break,

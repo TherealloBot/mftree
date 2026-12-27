@@ -30,7 +30,9 @@ pub fn layout(tree: &Tree, root: Node, w: f32, h: f32) -> Vec<Cell> {
     let mut todo = vec![(root, Rect { x: 0.0, y: 0.0, w, h })];
     let mut kids: Vec<Node> = vec![];
     while let Some((node, rect)) = todo.pop() {
-        if rect.w <= 0.0 || rect.h <= 0.0 { continue }
+        if rect.w <= 0.0 || rect.h <= 0.0 {
+            continue;
+        }
         if !tree.is_dir(node) || rect.w < MIN_SIDE || rect.h < MIN_SIDE {
             cells.push(Cell { rect, node });
             continue;
@@ -49,19 +51,25 @@ pub fn layout(tree: &Tree, root: Node, w: f32, h: f32) -> Vec<Cell> {
 /// Fills `rect` with `nodes` (largest first), keeping blocks close to square.
 fn squarify(tree: &Tree, nodes: &[Node], mut rect: Rect, place: &mut impl FnMut(Node, Rect)) {
     let total: f64 = nodes.iter().map(|n| tree.alloc(*n) as f64).sum();
-    if total <= 0.0 { return }
+    if total <= 0.0 {
+        return;
+    }
     let scale = rect.w as f64 * rect.h as f64 / total;
     let area = |n: &Node| tree.alloc(*n) as f64 * scale;
     let mut rest = nodes;
     while let Some(first) = rest.first() {
         let side = rect.w.min(rect.h) as f64;
-        if side <= 0.0 { return }
+        if side <= 0.0 {
+            return;
+        }
         // Grow the strip while its worst aspect ratio improves.
         let worst = |sum: f64, big: f64, small: f64| (side * side * big / (sum * sum)).max(sum * sum / (side * side * small));
         let (big, mut sum, mut n) = (area(first), area(first), 1);
         while let Some(next) = rest.get(n) {
             let a = area(next);
-            if worst(sum + a, big, a) > worst(sum, big, area(&rest[n - 1])) { break }
+            if worst(sum + a, big, a) > worst(sum, big, area(&rest[n - 1])) {
+                break;
+            }
             sum += a;
             n += 1;
         }
@@ -72,11 +80,14 @@ fn squarify(tree: &Tree, nodes: &[Node], mut rect: Rect, place: &mut impl FnMut(
         let mut along = 0.0f32;
         for node in strip {
             let len = (area(node) / sum * side) as f32;
-            place(*node, if wide {
-                Rect { x: rect.x, y: rect.y + along, w: thick, h: len }
-            } else {
-                Rect { x: rect.x + along, y: rect.y, w: len, h: thick }
-            });
+            place(
+                *node,
+                if wide {
+                    Rect { x: rect.x, y: rect.y + along, w: thick, h: len }
+                } else {
+                    Rect { x: rect.x + along, y: rect.y, w: len, h: thick }
+                },
+            );
             along += len;
         }
         if wide {

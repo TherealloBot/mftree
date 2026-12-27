@@ -2,9 +2,9 @@
 use super::{Col, Drag, List, Mftree, ROW, Tab, theme::*};
 use gpui::{
     AnyElement, ClickEvent, Context, CursorStyle, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, TextRun, TextAlign,
-    Window, WindowControlArea, anchored, canvas, deferred, div, fill, linear_color_stop, linear_gradient, outline, point,
-    prelude::FluentBuilder, px, relative, rgb, size, uniform_list,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, TextAlign,
+    TextRun, Window, WindowControlArea, anchored, canvas, deferred, div, fill, linear_color_stop, linear_gradient, outline,
+    point, prelude::FluentBuilder, px, relative, rgb, size, uniform_list,
 };
 use mftree::{
     Method,
@@ -49,9 +49,12 @@ fn button(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
 
 /// A thin meter; `part` is 0 to 1.
 fn meter(part: f32, color: u32) -> Div {
-    div().h(px(6.0)).w_full().rounded_full().bg(rgb(BORDER_SOFT)).child(
-        div().h_full().rounded_full().bg(rgb(color)).w(relative(part.clamp(0.0, 1.0))),
-    )
+    div()
+        .h(px(6.0))
+        .w_full()
+        .rounded_full()
+        .bg(rgb(BORDER_SOFT))
+        .child(div().h_full().rounded_full().bg(rgb(color)).w(relative(part.clamp(0.0, 1.0))))
 }
 
 fn number(width: f32, text: String) -> Div {
@@ -59,8 +62,12 @@ fn number(width: f32, text: String) -> Div {
 }
 
 fn node_icon(tree: &Tree, node: Node) -> AnyElement {
-    if node == tree.root() { return icon("\u{eda2}", ACCENT).into_any_element() }
-    if tree.is_dir(node) { return icon("\u{e8b7}", YELLOW).into_any_element() }
+    if node == tree.root() {
+        return icon("\u{eda2}", ACCENT).into_any_element();
+    }
+    if tree.is_dir(node) {
+        return icon("\u{e8b7}", YELLOW).into_any_element();
+    }
     let dot = div().size(px(8.0)).rounded_sm().bg(type_color(tree.ext(node)));
     div().flex_none().w(px(16.0)).pl(px(2.0)).child(dot).into_any_element()
 }
@@ -79,9 +86,14 @@ impl Render for Mftree {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, e, window, cx| this.mouse_move(e, window, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                if this.drag.take().is_some() { cx.notify() }
-            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.drag.take().is_some() {
+                        cx.notify()
+                    }
+                }),
+            )
             .child(self.title_bar(window))
             .child(self.toolbar(cx))
             .child(self.tabs(window, cx))
@@ -159,7 +171,9 @@ impl Mftree {
 
     fn toolbar(&self, cx: &mut Context<Self>) -> Div {
         let drive = self.drives.get(self.drive);
-        let label = drive.map_or("No drives".into(), |d| format!("{}:  {}", d.letter, if d.label.is_empty() { "Local Disk" } else { &d.label }));
+        let label = drive.map_or("No drives".into(), |d| {
+            format!("{}:  {}", d.letter, if d.label.is_empty() { "Local Disk" } else { &d.label })
+        });
         let used = drive.map_or(0, |d| d.total - d.free);
         let part = drive.map_or(0.0, |d| percent(used, d.total));
         let stat = |name: &'static str, value: String| {
@@ -177,6 +191,11 @@ impl Mftree {
             .border_color(rgb(BORDER_SOFT))
             .child(
                 button("drive", "")
+                    .relative()
+                    .child({
+                        let spot = self.drive_button.clone();
+                        canvas(move |bounds, _, _| spot.set(bounds), |_, _, _, _| {}).absolute().inset_0()
+                    })
                     .w(px(190.0))
                     .child(icon("\u{eda2}", ACCENT))
                     .child(div().flex_1().min_w_0().truncate().child(label))
@@ -276,7 +295,12 @@ impl Mftree {
                             div().text_color(rgb(FAINT)).child("Filter by name (Ctrl+F)")
                         } else {
                             // The caret sits at the end; there is no cursor movement.
-                            div().flex().min_w_0().overflow_hidden().whitespace_nowrap().child(self.filter.clone())
+                            div()
+                                .flex()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(self.filter.clone())
                                 .when(typing, |d| d.child(div().flex_none().w(px(1.0)).h(px(16.0)).bg(rgb(ACCENT))))
                         }),
                 )
@@ -285,10 +309,17 @@ impl Mftree {
 
     fn welcome(&self, cx: &mut Context<Self>) -> AnyElement {
         let body = div().flex().flex_col().flex_1().min_w_0().items_center().justify_center().gap_2();
-        if self.running.is_some() { return body.text_color(rgb(MUTED)).child("Scanning…").into_any_element() }
+        if self.running.is_some() {
+            return body.text_color(rgb(MUTED)).child("Scanning…").into_any_element();
+        }
         body.child(div().text_size(px(18.0)).child("Choose a drive to see what's using it"))
             .child(div().text_color(rgb(MUTED)).child("Results appear here, largest folders first."))
-            .child(button("scan-big", "Scan").mt_2().border_color(rgb(ACCENT)).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.scan_drive(cx))))
+            .child(
+                button("scan-big", "Scan")
+                    .mt_2()
+                    .border_color(rgb(ACCENT))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.scan_drive(cx))),
+            )
             .into_any_element()
     }
 
@@ -307,11 +338,14 @@ impl Mftree {
                 .bg(rgb(if held { FAINT } else { BORDER }))
                 .hover(|s| s.bg(rgb(FAINT)))
                 .occlude()
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, _| {
-                    let Some((top, ..)) = this.thumb(list) else { return };
-                    let origin = this.handle(list).0.borrow().base_handle.bounds().origin.y;
-                    this.drag = Some(Drag::Thumb(list, e.position.y - origin - top));
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &MouseDownEvent, _, _| {
+                        let Some((top, ..)) = this.thumb(list) else { return };
+                        let origin = this.handle(list).0.borrow().base_handle.bounds().origin.y;
+                        this.drag = Some(Drag::Thumb(list, e.position.y - origin - top));
+                    }),
+                )
         }))
     }
 
@@ -339,7 +373,13 @@ impl Mftree {
                     .when(on, |d| d.text_color(rgb(TEXT)))
                     .hover(|s| s.bg(rgb(HOVER)))
                     .child(name)
-                    .when(on, |d| d.child(div().font_family(ICONS).text_size(px(8.0)).child(if self.sort.1 { "\u{e70d}" } else { "\u{e70e}" })))
+                    .when(on, |d| {
+                        d.child(div().font_family(ICONS).text_size(px(8.0)).child(if self.sort.1 {
+                            "\u{e70d}"
+                        } else {
+                            "\u{e70e}"
+                        }))
+                    })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.sort_by(col);
                         cx.notify();
@@ -357,18 +397,29 @@ impl Mftree {
             .w_full()
             .pr(px(12.0))
             .map(|d| if self.selected == Some(node) { d.bg(rgb(SELECTED)) } else { d.hover(|s| s.bg(rgb(HOVER))) })
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                this.selected = Some(node);
-                this.menu = Some((e.position, node));
-                cx.notify();
-            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.selected = Some(node);
+                    this.menu = Some((e.position, node));
+                    cx.notify();
+                }),
+            )
     }
 
     fn tree_table(&self, cx: &mut Context<Self>) -> AnyElement {
-        let list = uniform_list("tree", self.rows.len(), cx.processor(|this, range: Range<usize>, _, cx| this.tree_rows(range, cx)))
-            .track_scroll(&self.tree_scroll)
-            .size_full();
-        div().flex().flex_col().flex_1().min_w_0().child(self.header(cx)).child(self.scrolled(List::Tree, list, cx)).into_any_element()
+        let list =
+            uniform_list("tree", self.rows.len(), cx.processor(|this, range: Range<usize>, _, cx| this.tree_rows(range, cx)))
+                .track_scroll(&self.tree_scroll)
+                .size_full();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(self.header(cx))
+            .child(self.scrolled(List::Tree, list, cx))
+            .into_any_element()
     }
 
     fn tree_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -390,7 +441,9 @@ impl Mftree {
                         .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                             window.focus(&this.focus, cx);
                             this.selected = Some(node);
-                            if e.click_count() == 2 { this.toggle(node) }
+                            if e.click_count() == 2 {
+                                this.toggle(node)
+                            }
                             cx.notify();
                         }))
                         .child(
@@ -416,7 +469,9 @@ impl Mftree {
                                         .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                                             // The second click of a double-click belongs to the row.
                                             cx.stop_propagation();
-                                            if e.click_count() % 2 == 1 || !arrow.is_empty() { this.toggle(node) }
+                                            if e.click_count() % 2 == 1 || !arrow.is_empty() {
+                                                this.toggle(node)
+                                            }
                                             this.selected = Some(node);
                                             cx.notify();
                                         })),
@@ -433,7 +488,14 @@ impl Mftree {
                                 .w(px(104.0))
                                 .px_2()
                                 .child(meter(part, if dir { ACCENT } else { FAINT }))
-                                .child(div().flex_none().w(px(42.0)).text_align(TextAlign::Right).text_color(rgb(MUTED)).child(format!("{:.1}%", part * 100.0))),
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(42.0))
+                                        .text_align(TextAlign::Right)
+                                        .text_color(rgb(MUTED))
+                                        .child(format!("{:.1}%", part * 100.0)),
+                                ),
                         )
                         .child(number(84.0, bytes(tree.size(node))).text_color(rgb(TEXT)))
                         .child(number(84.0, bytes(tree.alloc(node))))
@@ -447,9 +509,10 @@ impl Mftree {
     }
 
     fn file_table(&self, cx: &mut Context<Self>) -> AnyElement {
-        let list = uniform_list("files", self.files.len(), cx.processor(|this, range: Range<usize>, _, cx| this.file_rows(range, cx)))
-            .track_scroll(&self.file_scroll)
-            .size_full();
+        let list =
+            uniform_list("files", self.files.len(), cx.processor(|this, range: Range<usize>, _, cx| this.file_rows(range, cx)))
+                .track_scroll(&self.file_scroll)
+                .size_full();
         let title = match (self.filter.is_empty(), self.files.len()) {
             (true, n) => format!("{} largest files", count(n as u64)),
             (false, super::MAX_FILES) => format!("{} largest matches", count(super::MAX_FILES as u64)),
@@ -559,7 +622,8 @@ impl Mftree {
             .filter_map(|i| {
                 let t = tree.ext_stats().get(i)?;
                 let on = self.type_filter == Some(i as u32);
-                let cell = |w: f32, s: String| div().flex_none().w(px(w)).text_align(TextAlign::Right).text_color(rgb(MUTED)).child(s);
+                let cell =
+                    |w: f32, s: String| div().flex_none().w(px(w)).text_align(TextAlign::Right).text_color(rgb(MUTED)).child(s);
                 Some(
                     div()
                         .id(i)
@@ -576,7 +640,11 @@ impl Mftree {
                             cx.notify();
                         }))
                         .child(div().flex_none().size(px(10.0)).rounded_sm().bg(type_color(Some(i as u32))))
-                        .child(div().flex_1().min_w_0().truncate().child(if t.name.is_empty() { "no extension".into() } else { format!(".{}", t.name) }))
+                        .child(div().flex_1().min_w_0().truncate().child(if t.name.is_empty() {
+                            "no extension".into()
+                        } else {
+                            format!(".{}", t.name)
+                        }))
                         .child(
                             div()
                                 .flex()
@@ -621,14 +689,24 @@ impl Mftree {
                         let ext = tree.ext(c.node);
                         let color = if tree.is_dir(c.node) { rgb(BORDER) } else { type_color(ext) };
                         let dim = only.is_some() && only != ext;
-                        let (light, dark) = if dim { (-0.42, -0.46) } else { (0.06, -0.16) };
+                        let (light, dark) = if dim { (0.84, 0.88) } else { (0.08, 0.42) };
                         let mut b = spot(c.rect);
                         // Leave a hairline between blocks big enough to spare it.
-                        if c.rect.w > 4.0 { b.size.width -= px(1.0) }
-                        if c.rect.h > 4.0 { b.size.height -= px(1.0) }
-                        let shine = linear_gradient(135.0, linear_color_stop(shade(color, light), 0.0), linear_color_stop(shade(color, dark), 1.0));
+                        if c.rect.w > 4.0 {
+                            b.size.width -= px(1.0)
+                        }
+                        if c.rect.h > 4.0 {
+                            b.size.height -= px(1.0)
+                        }
+                        let shine = linear_gradient(
+                            135.0,
+                            linear_color_stop(mix(color, EDITOR, light), 0.0),
+                            linear_color_stop(mix(color, EDITOR, dark), 1.0),
+                        );
                         window.paint_quad(fill(b, shine));
-                        if Some(c.node) == selected || Some(c.node) == hovered { marks.push((b, Some(c.node) == selected)) }
+                        if Some(c.node) == selected || Some(c.node) == hovered {
+                            marks.push((b, Some(c.node) == selected))
+                        }
                     }
                 });
                 window.paint_layer(|window| {
@@ -636,10 +714,26 @@ impl Mftree {
                     font.family = "Segoe UI".into();
                     for c in cells.iter().filter(|c| c.rect.w > 70.0 && c.rect.h > 20.0) {
                         let text: SharedString = tree.name(c.node).replace(['\n', '\r'], " ").into();
-                        let run = TextRun { len: text.len(), font: font.clone(), color: rgb(0x14161a).into(), background_color: None, underline: None, strikethrough: None };
+                        let run = TextRun {
+                            len: text.len(),
+                            font: font.clone(),
+                            color: rgb(0x14161a).into(),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
                         let line = window.text_system().shape_line(text, px(11.0), &[run], None);
-                        if line.width > px(c.rect.w - 10.0) { continue }
-                        _ = line.paint(spot(c.rect).origin + point(px(5.0), px(3.0)), px(14.0), TextAlign::Left, None, window, cx);
+                        if line.width > px(c.rect.w - 10.0) {
+                            continue;
+                        }
+                        _ = line.paint(
+                            spot(c.rect).origin + point(px(5.0), px(3.0)),
+                            px(14.0),
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
                     }
                     for (b, selected) in marks {
                         window.paint_quad(outline(b, rgb(if selected { 0xffffff } else { TEXT }), gpui::BorderStyle::Solid));
@@ -661,7 +755,9 @@ impl Mftree {
                     }
                 }))
                 .on_hover(cx.listener(|this, over: &bool, _, cx| {
-                    if !over && this.hovered.take().is_some() { cx.notify() }
+                    if !over && this.hovered.take().is_some() {
+                        cx.notify()
+                    }
                 }))
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     let Some(node) = at(this, e.position()) else { return };
@@ -670,23 +766,24 @@ impl Mftree {
                     this.reveal(node);
                     cx.notify();
                 }))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    let Some(node) = at_menu(this, e.position) else { return };
-                    this.selected = Some(node);
-                    this.menu = Some((e.position, node));
-                    cx.notify();
-                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        let Some(node) = at_menu(this, e.position) else { return };
+                        this.selected = Some(node);
+                        this.menu = Some((e.position, node));
+                        cx.notify();
+                    }),
+                )
                 .child(paint),
         )
         .when(self.map_root != 0, |d| {
-            d.child(
-                div().absolute().top_2().right_2().child(
-                    button("map-out", "Show whole drive").occlude().on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.map_root = 0;
-                        cx.notify();
-                    })),
-                ),
-            )
+            d.child(div().absolute().top_2().right_2().child(button("map-out", "Show whole drive").occlude().on_click(
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.map_root = 0;
+                    cx.notify();
+                }),
+            )))
         })
     }
 
@@ -715,7 +812,9 @@ impl Mftree {
                 .when(total > 0, |d| d.child(div().w(px(180.0)).child(meter(percent(done, total), ACCENT))))
                 .child(format!("{:.1} s", r.since.elapsed().as_secs_f32()));
         }
-        if let Some(e) = &self.error { return bar.child(div().text_color(rgb(RED)).child(format!("Scan failed: {e}"))) }
+        if let Some(e) = &self.error {
+            return bar.child(div().text_color(rgb(RED)).child(format!("Scan failed: {e}")));
+        }
         let Some(s) = &self.scan else { return bar.child("Ready") };
         let t = &s.tree;
         let left = match self.hovered.or(self.selected) {
@@ -728,7 +827,9 @@ impl Mftree {
         };
         bar.child(div().flex_1().min_w_0().truncate().text_color(rgb(TEXT)).child(left))
             .when(s.method == Method::Walk && t.skipped > 0, |d| {
-                d.child(div().flex_none().text_color(rgb(YELLOW)).child(format!("{} folders not readable", count(t.skipped as u64))))
+                d.child(
+                    div().flex_none().text_color(rgb(YELLOW)).child(format!("{} folders not readable", count(t.skipped as u64))),
+                )
             })
             .child(div().flex_none().child(format!("{} files, {} folders", count(t.files(0) as u64), count(t.folders(0) as u64))))
             .child(div().flex_none().child(format!("{:.2} s ({how})", s.took.as_secs_f32())))
@@ -739,7 +840,9 @@ impl Mftree {
     }
 
     fn drive_popup(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if !self.drive_menu { return None }
+        if !self.drive_menu {
+            return None;
+        }
         let list = self.popup().w(px(320.0)).children(self.drives.iter().enumerate().map(|(i, d)| {
             let used = d.total - d.free;
             div()
@@ -755,14 +858,25 @@ impl Mftree {
                 .child(icon("\u{eda2}", ACCENT))
                 .child(div().flex_1().min_w_0().truncate().child(format!("{}:  {}", d.letter, d.label)))
                 .child(div().w(px(60.0)).child(meter(percent(used, d.total), ACCENT)))
-                .child(div().flex_none().w(px(90.0)).text_align(TextAlign::Right).text_color(rgb(MUTED)).child(format!("{} free", bytes(d.free))))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(90.0))
+                        .text_align(TextAlign::Right)
+                        .text_color(rgb(MUTED))
+                        .child(format!("{} free", bytes(d.free))),
+                )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.drive = i;
                     this.drive_menu = false;
                     this.scan_drive(cx);
                 }))
         }));
-        let list = list.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+        let list = list.on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+            // The drive button closes its own menu.
+            if this.drive_button.get().contains(&e.position) {
+                return;
+            }
             this.drive_menu = false;
             cx.notify();
         }));
@@ -772,13 +886,13 @@ impl Mftree {
     fn context_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (at, node) = self.menu?;
         let item = |id: &'static str, label: &'static str, act: fn(&mut Mftree, Node, &mut Context<Mftree>)| {
-            div().id(id).flex().items_center().h(px(26.0)).px_2().rounded_md().hover(|s| s.bg(rgb(HOVER))).child(label).on_click(cx.listener(
-                move |this, _: &ClickEvent, _, cx| {
+            div().id(id).flex().items_center().h(px(26.0)).px_2().rounded_md().hover(|s| s.bg(rgb(HOVER))).child(label).on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.menu = None;
                     act(this, node, cx);
                     cx.notify();
-                },
-            ))
+                }),
+            )
         };
         let menu = self
             .popup()

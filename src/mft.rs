@@ -1,8 +1,8 @@
 //! Reads the NTFS Master File Table straight from the volume.
 use crate::{
+    Progress,
     tree::{Link, Raw, Tree},
     win::{Handle, PageBuf},
-    Progress,
 };
 use std::{
     io,
@@ -29,11 +29,15 @@ fn u64a(b: &[u8], o: usize) -> u64 {
 /// Undoes NTFS update-sequence protection. False if the record is torn or malformed.
 fn fixup(r: &mut [u8]) -> bool {
     let (off, count) = (u16a(r, 4), u16a(r, 6));
-    if count == 0 || off + count * 2 > r.len() || (count - 1) * 512 > r.len() { return false }
+    if count == 0 || off + count * 2 > r.len() || (count - 1) * 512 > r.len() {
+        return false;
+    }
     let stamp = [r[off], r[off + 1]];
     for i in 1..count {
         let end = i * 512 - 2;
-        if [r[end], r[end + 1]] != stamp { return false }
+        if [r[end], r[end + 1]] != stamp {
+            return false;
+        }
         r[end] = r[off + 2 * i];
         r[end + 1] = r[off + 2 * i + 1];
     }
@@ -44,9 +48,13 @@ fn fixup(r: &mut [u8]) -> bool {
 fn attributes(r: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
     let mut p = u16a(r, 20);
     std::iter::from_fn(move || {
-        if p + 24 > r.len() { return None }
+        if p + 24 > r.len() {
+            return None;
+        }
         let (kind, len) = (u32a(r, p), u32a(r, p + 4));
-        if kind == 0xFFFF_FFFF || len < 24 || p + len > r.len() { return None }
+        if kind == 0xFFFF_FFFF || len < 24 || p + len > r.len() {
+            return None;
+        }
         let a = &r[p..p + len];
         p += len;
         Some((kind, a))
@@ -66,12 +74,16 @@ fn runs(a: &[u8]) -> impl Iterator<Item = (Option<u64>, u64)> {
     std::iter::from_fn(move || {
         let head = *a.get(p)?;
         let (nl, no) = ((head & 15) as usize, (head >> 4) as usize);
-        if head == 0 || nl > 8 || no > 8 { return None }
+        if head == 0 || nl > 8 || no > 8 {
+            return None;
+        }
         let body = a.get(p + 1..p + 1 + nl + no)?;
         p += 1 + nl + no;
         let int = |b: &[u8]| b.iter().rev().fold(0u64, |v, x| v << 8 | *x as u64);
         let len = int(&body[..nl]);
-        if no == 0 { return Some((None, len)) }
+        if no == 0 {
+            return Some((None, len));
+        }
         let shift = 64 - 8 * no as u32;
         lcn = lcn.wrapping_add((int(&body[nl..]) << shift) as i64 >> shift);
         Some((Some(lcn as u64), len))
@@ -103,7 +115,9 @@ struct Local {
 /// Decodes consecutive records starting at record `first`.
 fn decode(buf: &mut [u8], record: usize, first: usize, all: &Records, out: &mut Local) {
     for (i, r) in buf.chunks_exact_mut(record).enumerate() {
-        if &r[..4] != b"FILE" || r[22] & 1 == 0 { continue }
+        if &r[..4] != b"FILE" || r[22] & 1 == 0 {
+            continue;
+        }
         if !fixup(r) {
             out.torn += 1;
             continue;
@@ -111,18 +125,24 @@ fn decode(buf: &mut [u8], record: usize, first: usize, all: &Records, out: &mut 
         let base = (u64a(r, 32) & REF_MASK) as usize;
         let id = if base == 0 { first + i } else { base };
         let Some(flags) = all.flags.get(id) else { continue };
-        if base == 0 { flags.store(1 | (r[22] as u32 & 2), Relaxed) }
+        if base == 0 {
+            flags.store(1 | (r[22] as u32 & 2), Relaxed)
+        }
         for (kind, a) in attributes(r) {
             match (kind, a[8]) {
                 (0x10, 0) => {
-                    if let Some(c) = resident(a).filter(|c| c.len() >= 16) { all.mtime[id].store(u64a(c, 8), Relaxed) }
+                    if let Some(c) = resident(a).filter(|c| c.len() >= 16) {
+                        all.mtime[id].store(u64a(c, 8), Relaxed)
+                    }
                 }
                 (0x30, 0) => {
                     let Some(c) = resident(a).filter(|c| c.len() >= 66) else { continue };
                     let Some(name) = c.get(66..66 + 2 * c[64] as usize) else { continue };
-                    if c[65] == 2 { continue } // 8.3 alias
+                    if c[65] == 2 {
+                        continue;
+                    } // 8.3 alias
                     let at = out.names.len();
-                    let units = name.chunks_exact(2).map(|u| u16::from_le_bytes([u[0], u[1]]));
+                    let units = name.as_chunks().0.iter().map(|u| u16::from_le_bytes(*u));
                     out.names.extend(char::decode_utf16(units).map(|c| c.unwrap_or('\u{FFFD}')));
                     out.links.push(Link {
                         id: id as u32,
@@ -134,7 +154,9 @@ fn decode(buf: &mut [u8], record: usize, first: usize, all: &Records, out: &mut 
                 (0x80, 0) if a[9] == 0 => all.size[id].store(u32a(a, 16) as u64, Relaxed),
                 (0x80, 1) if a.len() >= 64 => {
                     // Sizes are only valid in a stream's first extent.
-                    if a[9] == 0 && u64a(a, 16) == 0 { all.size[id].store(u64a(a, 48), Relaxed) }
+                    if a[9] == 0 && u64a(a, 16) == 0 {
+                        all.size[id].store(u64a(a, 48), Relaxed)
+                    }
                     // Count real clusters: header sizes include holes, e.g. $BadClus spans the volume.
                     let used: u64 = runs(a).filter(|r| r.0.is_some()).map(|r| r.1).sum();
                     all.clusters[id].fetch_add(used, Relaxed);
@@ -169,7 +191,9 @@ fn plan(extents: &[(u64, u64)], cluster: u64, record: u64, valid: u64, bits: &[u
         let mut open: Option<(u64, u64)> = None;
         for g in 0..len.div_ceil(GRAIN) {
             let from = (at + g * GRAIN) / record;
-            if !(from..from + GRAIN / record).any(used) { continue }
+            if !(from..from + GRAIN / record).any(used) {
+                continue;
+            }
             open = Some(match open {
                 Some((s, last)) if g - last <= MAX_GAP => (s, g),
                 Some((s, last)) => {
@@ -179,7 +203,9 @@ fn plan(extents: &[(u64, u64)], cluster: u64, record: u64, valid: u64, bits: &[u
                 None => (g, g),
             });
         }
-        if let Some((s, last)) = open { emit(s, last + 1) }
+        if let Some((s, last)) = open {
+            emit(s, last + 1)
+        }
         at += clusters * cluster;
     }
     jobs
@@ -192,14 +218,18 @@ fn extents_from_driver(letter: char) -> io::Result<Vec<(u64, u64)>> {
     loop {
         let got = h.ioctl(0x90073, &vcn.to_le_bytes(), &mut buf)?;
         let n = u32a(&buf, 0);
-        if got < 16 || n == 0 { break }
+        if got < 16 || n == 0 {
+            break;
+        }
         let start = vcn;
-        for e in buf[16..got].chunks_exact(16).take(n) {
+        for e in buf[16..got].as_chunks::<16>().0.iter().take(n) {
             let next = u64a(e, 0);
             out.push((u64a(e, 8), next - vcn));
             vcn = next;
         }
-        if vcn == start || got < buf.len() - 16 { break }
+        if vcn == start || got < buf.len() - 16 {
+            break;
+        }
     }
     Ok(out)
 }
@@ -211,12 +241,16 @@ pub fn scan(letter: char, progress: &Progress) -> io::Result<Tree> {
     vol.ioctl(0x90064, &[], &mut vd)?;
     let (cluster, record) = (u32a(&vd, 44) as u64, u32a(&vd, 48));
     let (valid, start) = (u64a(&vd, 56), u64a(&vd, 64));
-    if cluster == 0 || !(512..=GRAIN as usize).contains(&record) { return Err(bad("unsupported NTFS layout")) }
+    if cluster == 0 || !(512..=GRAIN as usize).contains(&record) {
+        return Err(bad("unsupported NTFS layout"));
+    }
 
     let mut head = PageBuf::new(64 << 10);
     vol.read_at(start * cluster, &mut head)?;
     let r0 = &mut head[..record];
-    if &r0[..4] != b"FILE" || !fixup(r0) { return Err(bad("could not read the first MFT record")) }
+    if &r0[..4] != b"FILE" || !fixup(r0) {
+        return Err(bad("could not read the first MFT record"));
+    }
     let (mut extents, mut bits) = (vec![], vec![]);
     for (kind, a) in attributes(r0) {
         match (kind, a[8]) {
@@ -225,7 +259,9 @@ pub fn scan(letter: char, progress: &Progress) -> io::Result<Tree> {
             (0xB0, 1) => {
                 for (lcn, n) in runs(a) {
                     let mut b = PageBuf::new((n * cluster) as usize);
-                    if let Some(lcn) = lcn { vol.read_at(lcn * cluster, &mut b)? }
+                    if let Some(lcn) = lcn {
+                        vol.read_at(lcn * cluster, &mut b)?
+                    }
                     bits.extend_from_slice(&b);
                 }
             }
@@ -233,8 +269,12 @@ pub fn scan(letter: char, progress: &Progress) -> io::Result<Tree> {
         }
     }
     let covers = |e: &[(u64, u64)]| e.iter().map(|e| e.1).sum::<u64>() * cluster >= valid;
-    if !covers(&extents) { extents = extents_from_driver(letter)? }
-    if !covers(&extents) { return Err(bad("could not locate the whole MFT")) }
+    if !covers(&extents) {
+        extents = extents_from_driver(letter)?
+    }
+    if !covers(&extents) {
+        return Err(bad("could not locate the whole MFT"));
+    }
 
     let jobs = plan(&extents, cluster, record as u64, valid, &bits);
     progress.total.store(jobs.iter().map(|j| j.len).sum(), Relaxed);
@@ -247,7 +287,9 @@ pub fn scan(letter: char, progress: &Progress) -> io::Result<Tree> {
                     let vol = Handle::volume(letter)?;
                     let (mut buf, mut out) = (PageBuf::new(CHUNK as usize), Local::default());
                     while let Some(j) = jobs.get(next.fetch_add(1, Relaxed)) {
-                        if progress.cancelled() { return Err(io::ErrorKind::Interrupted.into()) }
+                        if progress.cancelled() {
+                            return Err(io::ErrorKind::Interrupted.into());
+                        }
                         vol.read_at(j.offset, &mut buf[..j.len.next_multiple_of(4096) as usize])?;
                         decode(&mut buf[..j.len as usize], record, j.first, &all, &mut out);
                         progress.done.fetch_add(j.len, Relaxed);
@@ -344,11 +386,19 @@ mod tests {
         let empty = || vec![0u8; 1024];
         let long = "long name that crosses the first sector boundary ".repeat(4);
         let t = tree(vec![
-            empty(), empty(), empty(), empty(), empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
+            empty(),
             record(3, 0, &[name(5, 3, ".")]),
             record(3, 0, &[name(5, 1, "dir")]),
             // hard-linked file with an 8.3 alias, 2 clusters + a hole, continued in record 8
-            record(1, 0, &[name(6, 1, &long), name(6, 2, "LONG~1"), name(5, 1, "other.TXT"), data(0, 9000, &[0x11, 2, 40, 0x01, 100, 0])]),
+            record(
+                1,
+                0,
+                &[name(6, 1, &long), name(6, 2, "LONG~1"), name(5, 1, "other.TXT"), data(0, 9000, &[0x11, 2, 40, 0x01, 100, 0])],
+            ),
             record(1, 7, &[data(102, 0, &[0x11, 1, 80, 0])]),
             record(1, 0, &[name(6, 1, "small.txt"), attr(0x80, false, &[1; 10])]),
             record(0, 0, &[name(6, 1, "deleted"), attr(0x80, false, &[1; 10])]),

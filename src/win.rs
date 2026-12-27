@@ -40,13 +40,34 @@ unsafe extern "system" {
     fn FileTimeToLocalFileTime(utc: *const u64, local: *mut u64) -> i32;
     fn GetLogicalDrives() -> u32;
     fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
-    fn GetVolumeInformationW(root: *const u16, name: *mut u16, nl: u32, serial: *mut u32, max: *mut u32, flags: *mut u32, fs: *mut u16, fl: u32) -> i32;
+    fn GetVolumeInformationW(
+        root: *const u16,
+        name: *mut u16,
+        nl: u32,
+        serial: *mut u32,
+        max: *mut u32,
+        flags: *mut u32,
+        fs: *mut u16,
+        fl: u32,
+    ) -> i32;
 }
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
     fn NtOpenFile(h: *mut Raw, access: u32, oa: *const ObjectAttributes, io: *mut [usize; 2], share: u32, opts: u32) -> i32;
-    fn NtQueryDirectoryFile(h: Raw, ev: Raw, apc: Raw, ctx: Raw, io: *mut [usize; 2], buf: *mut u8, len: u32, class: u32, single: u8, name: Raw, restart: u8) -> i32;
+    fn NtQueryDirectoryFile(
+        h: Raw,
+        ev: Raw,
+        apc: Raw,
+        ctx: Raw,
+        io: *mut [usize; 2],
+        buf: *mut u8,
+        len: u32,
+        class: u32,
+        single: u8,
+        name: Raw,
+        restart: u8,
+    ) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -113,17 +134,32 @@ impl Handle {
         if unsafe { ReadFile(self.0 as Raw, buf.as_mut_ptr(), buf.len() as u32, &mut got, &mut ov) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        if got as usize != buf.len() { return Err(io::ErrorKind::UnexpectedEof.into()) }
+        if got as usize != buf.len() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
         Ok(())
     }
 
     /// Returns the bytes written. ERROR_MORE_DATA counts as success.
     pub fn ioctl(&self, code: u32, input: &[u8], out: &mut [u8]) -> io::Result<usize> {
         let mut got = 0;
-        let ok = unsafe { DeviceIoControl(self.0 as Raw, code, input.as_ptr(), input.len() as u32, out.as_mut_ptr(), out.len() as u32, &mut got, null_mut()) };
+        let ok = unsafe {
+            DeviceIoControl(
+                self.0 as Raw,
+                code,
+                input.as_ptr(),
+                input.len() as u32,
+                out.as_mut_ptr(),
+                out.len() as u32,
+                &mut got,
+                null_mut(),
+            )
+        };
         if ok == 0 {
             let e = io::Error::last_os_error();
-            if e.raw_os_error() != Some(234) { return Err(e) }
+            if e.raw_os_error() != Some(234) {
+                return Err(e);
+            }
         }
         Ok(got as usize)
     }
@@ -176,7 +212,9 @@ pub fn drives() -> Vec<Drive> {
 pub fn drive(letter: char) -> Option<Drive> {
     let root = wide(&format!(r"{letter}:\"));
     let (mut avail, mut total, mut free) = (0, 0, 0);
-    if unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) } == 0 { return None }
+    if unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut avail, &mut total, &mut free) } == 0 {
+        return None;
+    }
     let (mut name, mut fs, n) = ([0u16; 261], [0u16; 261], null_mut());
     unsafe { GetVolumeInformationW(root.as_ptr(), name.as_mut_ptr(), 261, n as _, n as _, n as _, fs.as_mut_ptr(), 261) };
     let text = |b: &[u16]| String::from_utf16_lossy(b.split(|c| *c == 0).next().unwrap_or_default());
@@ -190,12 +228,24 @@ pub fn is_admin() -> bool {
 /// Starts this program again through the UAC prompt. False if declined.
 pub fn relaunch_as_admin(args: &str) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
-    let r = unsafe { ShellExecuteW(null_mut(), wide("runas").as_ptr(), wide(&exe.to_string_lossy()).as_ptr(), wide(args).as_ptr(), null_mut(), 1) };
+    let r = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            wide("runas").as_ptr(),
+            wide(&exe.to_string_lossy()).as_ptr(),
+            wide(args).as_ptr(),
+            null_mut(),
+            1,
+        )
+    };
     r > 32
 }
 
 /// Converts a UTC FILETIME to local time.
 pub fn local_time(utc: u64) -> u64 {
+    if utc == 0 {
+        return 0;
+    }
     let mut local = 0;
     unsafe { FileTimeToLocalFileTime(&utc, &mut local) };
     local

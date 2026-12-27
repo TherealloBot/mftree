@@ -1,5 +1,5 @@
 //! Zed's One Dark colours, plus number and date formatting.
-use gpui::{Hsla, Rgba, rgb};
+use gpui::{Rgba, rgb};
 
 pub const TITLE_BAR: u32 = 0x3b414d;
 pub const PANEL: u32 = 0x2f343e;
@@ -16,23 +16,25 @@ pub const YELLOW: u32 = 0xdec184;
 pub const RED: u32 = 0xd07277;
 
 /// By extension rank; the rest are grey.
-const TYPES: [u32; 12] = [
-    0x74ade8, 0xa1c181, 0xdec184, 0xb477cf, 0xd07277, 0x6eb4bf, 0xbf956a, 0x7f8fe0, 0x5fa88a, 0xd48fb8, 0x9aa856, 0x5a8fb8,
-];
+const TYPES: [u32; 12] =
+    [0x74ade8, 0xa1c181, 0xdec184, 0xb477cf, 0xd07277, 0x6eb4bf, 0xbf956a, 0x7f8fe0, 0x5fa88a, 0xd48fb8, 0x9aa856, 0x5a8fb8];
 
 pub fn type_color(rank: Option<u32>) -> Rgba {
     rgb(rank.and_then(|r| TYPES.get(r as usize)).copied().unwrap_or(0x5d636f))
 }
 
-pub fn shade(c: Rgba, by: f32) -> Hsla {
-    let mut h = Hsla::from(c);
-    h.l = (h.l + by).clamp(0.0, 1.0);
-    h
+/// Blends `c` toward `to`; `t` is 0 to 1.
+pub fn mix(c: Rgba, to: u32, t: f32) -> Rgba {
+    let to = rgb(to);
+    let f = |a: f32, b: f32| a + (b - a) * t;
+    Rgba { r: f(c.r, to.r), g: f(c.g, to.g), b: f(c.b, to.b), a: 1.0 }
 }
 
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
-    if n < 1024 { return format!("{n} B") }
+    if n < 1024 {
+        return format!("{n} B");
+    }
     let (mut v, mut u) = (n as f64 / 1024.0, 0);
     while v >= 1023.95 && u + 1 < UNITS.len() {
         v /= 1024.0;
@@ -45,7 +47,9 @@ pub fn count(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 { out.push(',') }
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',')
+        }
         out.push(c);
     }
     out
@@ -57,7 +61,9 @@ pub fn percent(part: u64, whole: u64) -> f32 {
 
 /// Local FILETIME as `2026-12-27 21:10`.
 pub fn date(filetime: u64) -> String {
-    if filetime == 0 { return String::new() }
+    if filetime == 0 {
+        return String::new();
+    }
     let secs = filetime / 10_000_000;
     let (days, secs) = ((secs / 86400) as i64, secs % 86400);
     // Civil-from-days over 400-year eras starting 0000-03-01; FILETIME starts 1601-01-01.

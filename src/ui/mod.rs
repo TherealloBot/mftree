@@ -3,16 +3,17 @@ mod theme;
 mod view;
 
 use gpui::{
-    App, AppContext, TaskExt, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseMoveEvent, Pixels, Point, ScrollStrategy,
-    TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions, point, px, size,
+    App, AppContext, Bounds, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseMoveEvent, Pixels, Point, ScrollStrategy,
+    TaskExt, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use mftree::{
     Method, Progress,
     tree::{Node, Tree},
-    treemap::{self, Cell},
+    treemap::{self, Cell as Block},
     win::{self, Drive},
 };
 use std::{
+    cell::Cell,
     collections::HashSet,
     rc::Rc,
     sync::{Arc, atomic::Ordering::Relaxed},
@@ -75,7 +76,7 @@ struct Running {
 #[derive(Default, Clone)]
 struct Map {
     key: (u32, u32, Node),
-    cells: Rc<Vec<Cell>>,
+    cells: Rc<Vec<Block>>,
 }
 
 pub struct Mftree {
@@ -103,6 +104,8 @@ pub struct Mftree {
 
     menu: Option<(Point<Pixels>, Node)>,
     drive_menu: bool,
+    /// Where the drive button was last drawn.
+    drive_button: Rc<Cell<Bounds<Pixels>>>,
     drag: Option<Drag>,
     focus: FocusHandle,
     filter_focus: FocusHandle,
@@ -137,6 +140,7 @@ impl Mftree {
             hovered: None,
             menu: None,
             drive_menu: false,
+            drive_button: Rc::default(),
             drag: None,
             focus: cx.focus_handle(),
             filter_focus: cx.focus_handle(),
@@ -145,7 +149,9 @@ impl Mftree {
             type_scroll: UniformListScrollHandle::new(),
         };
         window.focus(&this.focus, cx);
-        if let Some(path) = start { this.start(path, cx) }
+        if let Some(path) = start {
+            this.start(path, cx)
+        }
         this
     }
 
@@ -168,7 +174,9 @@ impl Mftree {
             let took = since.elapsed();
             this.update(cx, |this, cx| {
                 // A newer scan may have replaced this one.
-                if !this.running.as_ref().is_some_and(|r| Arc::ptr_eq(&r.progress, &progress)) { return }
+                if !this.running.as_ref().is_some_and(|r| Arc::ptr_eq(&r.progress, &progress)) {
+                    return;
+                }
                 this.running = None;
                 match result {
                     Ok((tree, method)) => this.show(Scan { tree: Arc::new(tree), method, took }, cx),
@@ -181,7 +189,13 @@ impl Mftree {
         .detach();
         // Repaint while the progress numbers move.
         cx.spawn(async move |this, cx| {
-            while this.update(cx, |this, cx| { cx.notify(); this.running.is_some() }).unwrap_or(false) {
+            while this
+                .update(cx, |this, cx| {
+                    cx.notify();
+                    this.running.is_some()
+                })
+                .unwrap_or(false)
+            {
                 cx.background_executor().timer(Duration::from_millis(80)).await;
             }
         })
@@ -190,13 +204,17 @@ impl Mftree {
     }
 
     fn stop(&mut self) {
-        if let Some(r) = self.running.take() { r.progress.cancel.store(true, Relaxed) }
+        if let Some(r) = self.running.take() {
+            r.progress.cancel.store(true, Relaxed)
+        }
     }
 
     fn scan_drive(&mut self, cx: &mut Context<Self>) {
         self.drives = win::drives();
         self.drive = self.drive.min(self.drives.len().saturating_sub(1));
-        if let Some(d) = self.drives.get(self.drive) { self.start(format!("{}:", d.letter), cx) }
+        if let Some(d) = self.drives.get(self.drive) {
+            self.start(format!("{}:", d.letter), cx)
+        }
     }
 
     fn show(&mut self, scan: Scan, cx: &mut Context<Self>) {
@@ -208,7 +226,9 @@ impl Mftree {
         self.map_root = 0;
         self.hovered = None;
         self.menu = None;
-        for l in [List::Tree, List::Files, List::Types] { self.handle(l).0.borrow().base_handle.set_offset(point(px(0.0), px(0.0))) }
+        for l in [List::Tree, List::Files, List::Types] {
+            self.handle(l).0.borrow().base_handle.set_offset(point(px(0.0), px(0.0)))
+        }
         self.rebuild();
         self.find_files(cx);
     }
@@ -223,7 +243,9 @@ impl Mftree {
             Col::Folders => v.sort_by_key(|n| tree.folders(*n)),
             Col::Modified => v.sort_by_key(|n| tree.mtime(*n)),
         }
-        if self.sort.1 { v.reverse() }
+        if self.sort.1 {
+            v.reverse()
+        }
         v
     }
 
@@ -234,15 +256,21 @@ impl Mftree {
         while let Some(row) = todo.pop() {
             rows.push(row);
             if self.open.contains(&row.node) {
-                todo.extend(self.sorted_children(&tree, row.node).into_iter().rev().map(|node| Row { node, depth: row.depth + 1 }));
+                todo.extend(
+                    self.sorted_children(&tree, row.node).into_iter().rev().map(|node| Row { node, depth: row.depth + 1 }),
+                );
             }
         }
         self.rows = Rc::new(rows);
     }
 
     fn toggle(&mut self, node: Node) {
-        if !self.tree().is_some_and(|t| !t.children(node).is_empty()) { return }
-        if !self.open.remove(&node) { self.open.insert(node); }
+        if !self.tree().is_some_and(|t| !t.children(node).is_empty()) {
+            return;
+        }
+        if !self.open.remove(&node) {
+            self.open.insert(node);
+        }
         self.rebuild();
     }
 
@@ -259,8 +287,12 @@ impl Mftree {
         path.pop();
         let before = self.open.len();
         self.open.extend(path);
-        if self.open.len() != before { self.rebuild() }
-        if let Some(i) = self.rows.iter().position(|r| r.node == node) { self.tree_scroll.scroll_to_item(i, ScrollStrategy::Center) }
+        if self.open.len() != before {
+            self.rebuild()
+        }
+        if let Some(i) = self.rows.iter().position(|r| r.node == node) {
+            self.tree_scroll.scroll_to_item(i, ScrollStrategy::Center)
+        }
     }
 
     fn find_files(&mut self, cx: &mut Context<Self>) {
@@ -271,7 +303,9 @@ impl Mftree {
         cx.spawn(async move |this, cx| {
             let files = job.await;
             this.update(cx, |this, cx| {
-                if this.filter_run != run { return }
+                if this.filter_run != run {
+                    return;
+                }
                 this.files = Rc::new(files);
                 this.file_scroll.scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify();
@@ -318,7 +352,9 @@ impl Mftree {
             }
             _ => {}
         }
-        if self.tab != Tab::Tree { return }
+        if self.tab != Tab::Tree {
+            return;
+        }
         let (Some(tree), Some(sel)) = (self.tree().cloned(), self.selected) else { return };
         let at = self.rows.iter().position(|r| r.node == sel).unwrap_or(0);
         let to = match key {
@@ -371,7 +407,9 @@ impl Mftree {
         let base = self.handle(list).0.borrow().base_handle.clone();
         let view = base.bounds().size.height;
         let content = px(ROW) * self.list_len(list) as f32;
-        if view <= px(0.0) || content <= view { return None }
+        if view <= px(0.0) || content <= view {
+            return None;
+        }
         let height = (view * (view / content)).max(px(28.0)).min(view);
         let (room, hidden) = (view - height, content - view);
         Some((room * (-base.offset().y / hidden).clamp(0.0, 1.0), height, room, hidden))
@@ -399,7 +437,7 @@ impl Mftree {
     }
 
     /// Cells for the current folder at this size, recomputed only when one of them changes.
-    fn map_cells(&mut self, w: f32, h: f32) -> Rc<Vec<Cell>> {
+    fn map_cells(&mut self, w: f32, h: f32) -> Rc<Vec<Block>> {
         let key = (w as u32, h as u32, self.map_root);
         if let Some(tree) = self.tree().filter(|_| self.map.key != key || self.map.cells.is_empty()) {
             self.map = Map { key, cells: Rc::new(treemap::layout(tree, self.map_root, w, h)) };
@@ -415,7 +453,9 @@ impl Mftree {
     }
 
     fn copy_path(&self, node: Node, cx: &mut Context<Self>) {
-        if let Some(tree) = self.tree() { cx.write_to_clipboard(ClipboardItem::new_string(tree.path(node))) }
+        if let Some(tree) = self.tree() {
+            cx.write_to_clipboard(ClipboardItem::new_string(tree.path(node)))
+        }
     }
 
     fn zoom_map(&mut self, node: Node) {
@@ -426,7 +466,9 @@ impl Mftree {
 
     fn restart_as_admin(&mut self, cx: &mut Context<Self>) {
         let arg = self.drives.get(self.drive).map(|d| format!("{}:", d.letter)).unwrap_or_default();
-        if win::relaunch_as_admin(&arg) { cx.quit() }
+        if win::relaunch_as_admin(&arg) {
+            cx.quit()
+        }
     }
 }
 
@@ -439,7 +481,12 @@ pub fn run(start: Option<String>) {
             window_min_size: Some(size(px(760.0), px(480.0))),
             ..Default::default()
         };
-        cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
         cx.open_window(options, |window, cx| cx.new(|cx| Mftree::new(start, window, cx))).detach_and_log_err(cx);
         cx.activate(true);
     });
