@@ -15,9 +15,12 @@ const FSCTL_GET_RETRIEVAL_POINTERS: u32 = 0x90073;
 const ROOT_RECORD: u32 = 5;
 
 const CHUNK: u64 = 1 << 20;
-const GRAIN: u64 = 64 << 10;
-/// Holes shorter than this many grains are read through; a seek costs more.
-const MAX_GAP: u64 = 4;
+/// Used and unused stretches of the MFT are told apart in steps of this size.
+const GRAIN: u64 = 4 << 10;
+/// Unused stretches up to this long are read anyway, because another read costs more. That takes far
+/// more on a disk that has to move its head.
+const MAX_GAP_SSD: u64 = 16 << 10;
+const MAX_GAP_DISK: u64 = 256 << 10;
 const THREADS: usize = 8;
 const REF_MASK: u64 = 0xFFFF_FFFF_FFFF;
 
@@ -170,7 +173,7 @@ struct Job {
 }
 
 /// Splits the MFT into reads, leaving out long stretches the bitmap marks unused.
-fn plan(extents: &[(u64, u64)], cluster: u64, record: u64, valid: u64, bits: &[u8]) -> Vec<Job> {
+fn plan(extents: &[(u64, u64)], cluster: u64, record: u64, valid: u64, bits: &[u8], max_gap: u64) -> Vec<Job> {
     let used = |r: u64| bits.get(r as usize / 8).is_none_or(|b| b >> (r % 8) & 1 == 1);
     let (mut jobs, mut at) = (vec![], 0);
     for &(lcn, clusters) in extents {
@@ -190,7 +193,7 @@ fn plan(extents: &[(u64, u64)], cluster: u64, record: u64, valid: u64, bits: &[u
                 continue;
             }
             open = Some(match open {
-                Some((s, last)) if g - last <= MAX_GAP => (s, g),
+                Some((s, last)) if (g - last) * GRAIN <= max_gap => (s, g),
                 Some((s, last)) => {
                     emit(s, last + 1);
                     (g, g)
@@ -273,7 +276,8 @@ pub fn scan(drive: &Drive, progress: &Progress) -> io::Result<(Raw, u32)> {
         return Err(bad("could not locate the whole MFT"));
     }
 
-    let jobs = plan(&extents, cluster, record as u64, valid, &bits);
+    let max_gap = if win::has_seek_penalty(&vol) { MAX_GAP_DISK } else { MAX_GAP_SSD };
+    let jobs = plan(&extents, cluster, record as u64, valid, &bits, max_gap);
     progress.total.store(jobs.iter().map(|j| j.len).sum(), Relaxed);
     let all = Records::new((valid / record as u64) as usize);
     let next = AtomicUsize::new(0);

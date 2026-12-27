@@ -2,6 +2,7 @@
 use std::{
     fs::{File, OpenOptions},
     io,
+    mem::offset_of,
     os::windows::{
         fs::{FileExt, OpenOptionsExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -22,7 +23,13 @@ use windows::{
             FILE_FLAG_NO_BUFFERING, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
             FILE_SHARE_WRITE, GetDiskFreeSpaceExW, GetLogicalDrives, GetVolumeInformationW, SYNCHRONIZE,
         },
-        System::IO::DeviceIoControl,
+        System::{
+            IO::DeviceIoControl,
+            Ioctl::{
+                DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_PROPERTY_QUERY,
+                StorageDeviceSeekPenaltyProperty,
+            },
+        },
         UI::Shell::{
             IsUserAnAdmin, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
         },
@@ -64,6 +71,19 @@ pub fn ioctl(file: &File, code: u32, input: &[u8], out: &mut [u8]) -> io::Result
         Err(e) if e.code() != ERROR_MORE_DATA.to_hresult() => Err(e.into()),
         _ => Ok(got as usize),
     }
+}
+
+/// Whether the drive under a volume has to move a head to read elsewhere. Assumed if it will not say.
+pub fn has_seek_penalty(volume: &File) -> bool {
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        ..Default::default()
+    };
+    let query = unsafe { std::slice::from_raw_parts((&raw const query).cast(), size_of_val(&query)) };
+    let mut answer = [0; size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>()];
+    let known = ioctl(volume, IOCTL_STORAGE_QUERY_PROPERTY, query, &mut answer).is_ok_and(|n| n == answer.len());
+    !known || answer[offset_of!(DEVICE_SEEK_PENALTY_DESCRIPTOR, IncursSeekPenalty)] != 0
 }
 
 /// Page-aligned memory for unbuffered reads.

@@ -165,6 +165,8 @@ impl Mftree {
             .justify_center()
             .my_auto()
             .size(px(24.0))
+            // The icon sits a little high in its font.
+            .pt(px(2.0))
             .rounded_md()
             .font_family(ICONS)
             .text_size(px(14.0))
