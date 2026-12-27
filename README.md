@@ -10,15 +10,37 @@ The MFT needs administrator rights and an NTFS drive. mftree asks for them when 
 
 ## Using it
 
-- **Tree View**: folders, largest first. Click a column to sort. Arrow keys work.
-- **File View**: the 1,000 largest files. `Ctrl+F` filters by name.
+- **Tree View**: folders, largest first. Click a column to sort. Start typing a name to jump to it. Arrow keys work.
+- **Search** (`Ctrl+F`): finds files and folders by name, in File View. Double-click a result to see it in the tree.
+- **Filter**: hides everything else, in the tree, treemap and totals. Press Enter or Apply.
+- **File View**: the 1,000 largest files, or search results.
+- **Selecting**: `Ctrl` and `Shift` select several items. The status bar adds them up.
 - **File types**: click one to highlight it in the treemap.
-- **Treemap**: click a block to find it in the tree.
-- **Export CSV**: saves everything. Right-click a folder to export just that. Excel opens at most 1,048,576 rows.
-- **Right-click**: show in Explorer, copy the path or focus the treemap on a folder.
+- **Treemap**: click a block to find it in the tree. Drawn the way WizTree does it.
+- **Export CSV**: saves what is shown. Right-click a folder to export just that. Excel opens at most 1,048,576 rows.
+- **Right-click**: show in Explorer, copy paths, or open the Windows menu. `Shift`+right-click opens the Windows menu directly.
 - `F5` rescans.
 
-mftree never changes or deletes the files it scans.
+mftree itself never changes your files, but the Windows menu can: it has Delete, and everything else Explorer offers. While mftree runs as administrator, programs opened from that menu do too.
+
+## Filters
+
+Search, Filter and the command line share WizTree's filter language:
+
+| Filter | Matches |
+|---|---|
+| `report 2024` | names containing both words |
+| `*.mp4\|*.mkv` | either pattern |
+| `!temp` | names without "temp" |
+| `"my file"` | text with spaces |
+| `\Users\` | a `\` matches the full path |
+| `/^img\d+/` | regular expression |
+| `>100m` `<=2.5g` `a>1g` | size, or allocated size with `a` |
+| `>2026/01/31` `<today-30` `>now-2h` | modified date or time |
+| `namelen>100` `pathlen>250` | length in characters |
+| `=folder` `=file` | only folders or files |
+
+WizTree's duplicate filters (`=dup`, `dupsize`) are not supported.
 
 ## Command line and AI agents
 
@@ -27,7 +49,8 @@ mftree never changes or deletes the files it scans.
 ```sh
 mftree-cli summary C: --elevate                       # start here
 mftree-cli tree C:\Users --depth 3 --min-size 1GB
-mftree-cli files D: --ext iso --top 20
+mftree-cli files D: --filter "*.iso|*.vhdx >1g" --top 20
+mftree-cli summary C:\Users --exclude "node_modules|.git"
 mftree-cli export D: --only files --min-size 100MB --out big.csv
 ```
 
@@ -42,7 +65,9 @@ With `--elevate`, the elevated copy only sends results back. Files from `--out` 
 | `src/mft.rs` | Reads and decodes the MFT, skipping parts its bitmap marks unused |
 | `src/walk.rs` | Folder scan used when the MFT isn't available |
 | `src/tree.rs` | The scanned drive as flat arrays |
-| `src/treemap.rs` | Squarified layout |
+| `src/treemap.rs` | Cushion treemap |
+| `src/filter.rs` | The filter language |
+| `src/shellmenu.rs` | The Windows right-click menu |
 | `src/export.rs` | CSV |
 | `src/elevate.rs` | Runs an elevated copy and reads its output |
 | `src/bin/mftree-cli.rs` | The command line |
